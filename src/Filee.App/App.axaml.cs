@@ -106,15 +106,9 @@ public partial class App : Application
             }
         });
         // Every engine's availability, checked once off the UI thread: the first donut or drop otherwise starts
-        // every engine's check (FFmpeg -version, folder searches) on the UI thread and freezes it meanwhile.
+        // every engine's check (version probes, folder searches) on the UI thread and freezes it meanwhile.
         var catalog = AppHost.Get<ConverterCatalog>();
         _ = catalog.CheckInBackgroundAsync();
-        Filee.Engines.Translation.TranslatorConverter.StatusChanged += () =>
-            Dispatcher.UIThread.Post(() =>
-            {
-                catalog.Refresh();
-                _ = catalog.CheckInBackgroundAsync();
-            });
 
         // Global gestures → donut toolbar
         var triggers = AppHost.Get<TriggerService>();
@@ -167,32 +161,8 @@ public partial class App : Application
                 _selectionPending = false;
             }
         };
-        triggers.ClickTriggered += async (_, e) =>
-        {
-            if (_selectionPending || store.Settings.Paused)
-                return;
-            try
-            {
-                var files = platform.IsFileManagerAt(e.X, e.Y)
-                    ? (OperatingSystem.IsMacOS() ? await Task.Run(platform.GetFileManagerSelection) : platform.GetFileManagerSelection())
-                    : (IReadOnlyList<string>)[];
-                if (files.Count > 0)
-                {
-                    radial.ShowForFiles(e.X, e.Y, files);
-                }
-                else
-                {
-                    radial.ShowForConnect(e.X, e.Y);
-                }
-            }
-            catch (Exception ex) when (ex is not OutOfMemoryException)
-            {
-                log.LogWarning(ex, "Could not check file manager selection on click");
-                radial.ShowForConnect(e.X, e.Y);
-            }
-        };
         triggers.Start();
-        log.LogInformation("Filee {Version} started", UpdateService.CurrentVersion);
+        log.LogInformation("Verto {Version} started", UpdateService.CurrentVersion);
         // Which way the transparent windows (donut, toast) are drawn, for reports of one that isn't see-through (#269).
         if (OperatingSystem.IsWindows())
         {
@@ -220,23 +190,14 @@ public partial class App : Application
 
         AppHost.Get<TrayService>().Create(this);
         AppHost.Get<WindowService>().EnsureToast();
-        AppHost.Get<ConversionService>().FeedbackDue += (_, _) => AppHost.Get<WindowService>().ShowFeedbackNotice();
-        AppHost.Get<ConversionService>().AskArchivePassword = AppHost.Get<WindowService>().AskArchivePasswordAsync;
+        // No feedback/star card: Verto never asks for a GitHub star or upstream feedback after conversions.
         AppHost.Get<WatchFolderService>().Start();
         // Originals of files from a browser that a crash kept from being deleted ("Save only the converted file").
         _ = Task.Run(() => Filee.Core.Web.WebDrop.DeleteStale(Filee.Core.Web.WebDrop.DefaultWorkRoot, TimeSpan.FromDays(1)));
         // Likewise the work folders of conversions that never got to clean up after themselves.
         _ = Task.Run(() => JobQueue.DeleteStaleWorkFolders(JobQueue.DefaultWorkRoot, TimeSpan.FromDays(1)));
-        // Clean up portable backups and workspaces, or stale workspaces for installed copies.
-        if (OperatingSystem.IsLinux() && PortableMode.IsEnabled)
-            _ = Task.Run(() => UpdateService.CleanupPortableUpdateArtifacts(
-                AppContext.BaseDirectory, UpdateService.GetDefaultWorkspaceBaseDirectory(), log));
-        else if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
-            _ = Task.Run(() => UpdateService.DeleteStaleWorkspaces());
-        else if (OperatingSystem.IsWindows())
-            _ = Task.Run(() => UpdateService.CleanupPortableUpdateArtifacts(log: log));
-        // Once LibreOffice is installed: prepare its profiles while the user isn't converting yet.
-        AppHost.Get<EngineDownloadService>().WarmUpInBackground(TimeSpan.FromSeconds(10));
+        // Verto's updater is disabled for the fork, so startup also leaves update workspaces and portable
+        // backups alone instead of sweeping folders that may belong to Filee.
 
         // Later launches (context menu, Send To, double-clicking the exe) forward their arguments here.
         if (Program.Instance is { } instance)
@@ -252,17 +213,9 @@ public partial class App : Application
             AppHost.Get<TriggerService>().Dispose();
             AppHost.Get<TrayService>().Dispose();
             AppHost.Get<WatchFolderService>().DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(5));
-            AppHost.Get<MarkedFrames>().Dispose();
-            Filee.App.ViewModels.OllamaModelManagerViewModel.StopFileeStartedServer();
         };
 
-        // Before HandleCommandLine marks the first run complete: a fresh install gets no slides (an update by the
-        // installer does, even when its settings are gone). Without the main window (sign-in, the Explorer menu) they
-        // wait until the user opens Filee, unless the installer asked for them.
-        AppHost.Get<WhatsNewService>().CheckAtStartup(
-            background: Program.Options.Background && !Program.Options.ShowSettings && !Program.Options.WhatsNew
-                        || Program.Options.ConvertFiles.Count > 0,
-            updated: Program.Options.WhatsNew, updatedFrom: Program.Options.UpdatedFrom);
+        // No "What's new" slides at startup: they are Filee upstream release notes, not Verto's.
         HandleCommandLine(Program.Options, firstLaunch: true);
         if (OperatingSystem.IsMacOS())
             this.TryGetFeature<IActivatableLifetime>()?.Activated += (_, e) =>
@@ -277,7 +230,7 @@ public partial class App : Application
                             log.LogWarning("Could not restore the macOS Dock visibility policy after reopening Filee");
                     });
             };
-        WatchForUpdates(store);
+        // No update watcher: Verto 1.0 must not be offered Filee upstream releases (see UpdateService).
         // Started to the tray (at sign-in): no job or window would ask for a trim, however long Filee waits there (#957).
         if (AppHost.Get<WindowService>().Main is null)
             AppHost.Get<MemoryTrimmer>().Request();
@@ -383,96 +336,6 @@ public partial class App : Application
         instance.StartListening();
     }
 
-    /// <summary>
-    /// Looks for new releases in the background. A new version shows up at once at the bottom of the navigation and in
-    /// the tray menu; the bottom-right notice follows <see cref="UpdateNoticeRules"/>: a required update every start, a
-    /// recommended one once per version, again 3 days after Later and never after Skip this version. Every check (every
-    /// few hours) asks again, so a reminder comes while Filee keeps running in the tray. During a full-screen game or
-    /// video, or a presentation, the notice (and the engine one) waits until the user next uses Filee
-    /// (<see cref="QuietNotices"/>), and only counts as shown once it is.
-    /// </summary>
-    private static void WatchForUpdates(UserDataStore store)
-    {
-        var updates = AppHost.Get<UpdateService>();
-        updates.RequestApplicationShutdown = Quit;
-        var notices = AppHost.Get<QuietNotices>();
-        var windows = AppHost.Get<WindowService>();
-        // Using Filee again: the main window comes up, the donut opens, or a conversion the user started ends. Posted,
-        // so a notice doesn't open in the middle of a drag over the donut.
-        void UserIsBack(object? sender, EventArgs e) => Dispatcher.UIThread.Post(notices.UserIsBack, DispatcherPriority.Background);
-        windows.MainShown += UserIsBack;
-        windows.MainActivated += UserIsBack;
-        AppHost.Get<RadialController>().Opened += UserIsBack;
-        AppHost.Get<ConversionService>().UserJobFinished += UserIsBack;
-        // UpdateFound comes after every check that finds a newer version (every few hours), so the rules decide. A
-        // required card comes once per run: shownThisRun. Frequent releases no longer ask every day.
-        string? shownThisRun = null;
-        bool IsDue(string version) =>
-            UpdateNoticeRules.IsDue(store.Settings, version, updates.Level, DateTimeOffset.UtcNow, shownThisRun);
-        updates.UpdateFound += (_, version) =>
-        {
-            if (!IsDue(version))
-                return;
-            // Recorded only once it shows: a notice still waiting when Filee quits comes back next time. It may have
-            // waited, so it asks again.
-            notices.Show(QuietNotice.Update, () =>
-            {
-                if (!IsDue(version))
-                    return;
-                shownThisRun = version;
-                UpdateNoticeRules.Shown(store.Settings, version);
-                store.SaveSettings();
-                windows.ShowUpdateNotice(version,
-                    later: () =>
-                    {
-                        UpdateNoticeRules.Later(store.Settings, version, updates.Level, DateTimeOffset.UtcNow);
-                        store.SaveSettings();
-                    },
-                    skip: () =>
-                    {
-                        UpdateNoticeRules.Skip(store.Settings, version);
-                        store.SaveSettings();
-                    });
-            });
-        };
-        updates.UpdateFailed += async (_, _) => await AppHost.Get<WindowService>().ShowUpdateFailedAsync();
-        // The last run's archive update failed after Filee closed: the installer rolled back and started this copy.
-        if (updates.CheckPendingFailure(store.Directory))
-            Dispatcher.UIThread.Post(async () => await AppHost.Get<WindowService>().ShowUpdateRolledBackAsync(updates.LastFailureLogPath));
-        updates.StartPeriodicChecks(() => store.Settings.CheckForUpdates, TimeSpan.FromSeconds(20));
-        DispatcherTimer.RunOnce(() => NotifyEngineUpdates(store), TimeSpan.FromSeconds(25));
-    }
-
-    /// <summary>
-    /// Engines the user downloaded that are older than the versions this Filee pins (it was updated since): one
-    /// notice per new version, only to people who installed that engine, and only while update checks are on. Like
-    /// the update notice it waits while the user is busy, and the versions count as notified only once it shows.
-    /// </summary>
-    private static void NotifyEngineUpdates(UserDataStore store)
-    {
-        if (!store.Settings.CheckForUpdates)
-            return;
-        var downloads = AppHost.Get<EngineDownloadService>();
-        downloads.RefreshStatus();
-        if (!HasUnnotifiedEngines(store, downloads.Outdated))
-            return;
-        AppHost.Get<QuietNotices>().Show(QuietNotice.EngineUpdate, () =>
-        {
-            // It may have waited, and the user may have updated some meanwhile (Settings, Engines).
-            downloads.RefreshStatus();
-            var outdated = downloads.Outdated;
-            if (!HasUnnotifiedEngines(store, outdated))
-                return;
-            foreach (var package in outdated)
-                store.Settings.NotifiedEngineVersions[package.Package.Id] = package.Version ?? "";
-            store.SaveSettings();
-            AppHost.Get<WindowService>().ShowEngineUpdateNotice(outdated);
-        });
-    }
-
-    private static bool HasUnnotifiedEngines(UserDataStore store, IEnumerable<EnginePackageState> outdated) =>
-        outdated.Any(p => store.Settings.NotifiedEngineVersions.GetValueOrDefault(p.Package.Id) != p.Version);
-
     /// <summary>Applies everything derived from settings. Called at start-up and whenever settings are saved.</summary>
     private static void ApplySettings(AppSettings settings)
     {
@@ -480,21 +343,6 @@ public partial class App : Application
         var ownCopiesChanged = !EngineEnvironment.OwnCopies.OrderBy(p => p.Key).SequenceEqual(settings.EngineOwnCopies.OrderBy(p => p.Key));
         if (ownCopiesChanged)
             EngineEnvironment.OwnCopies = new Dictionary<string, string>(settings.EngineOwnCopies);
-        EngineEnvironment.WhisperExtraArguments = settings.WhisperExtraArguments;
-        var routesChanged = EngineEnvironment.LibreOfficeForSlides != settings.LibreOfficeForSlides
-                            || EngineEnvironment.LibreOfficeForHwp != settings.LibreOfficeForHwp
-                            || EngineEnvironment.LibreOfficeForDocuments != settings.LibreOfficeForDocuments
-                            || EngineEnvironment.LibreOfficeForSheets != settings.LibreOfficeForSheets;
-        EngineEnvironment.LibreOfficeForSlides = settings.LibreOfficeForSlides;
-        EngineEnvironment.LibreOfficeForHwp = settings.LibreOfficeForHwp;
-        EngineEnvironment.LibreOfficeForDocuments = settings.LibreOfficeForDocuments;
-        EngineEnvironment.LibreOfficeForSheets = settings.LibreOfficeForSheets;
-        var aiServerChanged = Filee.Engines.Translation.AiServer.Kind != settings.AiServer
-                              || Filee.Engines.Translation.AiServer.OpenAiUrl != settings.OpenAiServerUrl;
-        Filee.Engines.Translation.AiServer.Kind = settings.AiServer;
-        Filee.Engines.Translation.AiServer.OpenAiUrl = settings.OpenAiServerUrl;
-        Filee.Engines.Translation.AiServer.AnswerTimeout = settings.AiServerTimeout;
-
         var loc = AppHost.Get<LocalizationService>();
         if (loc.NeedsUpdate(settings.Language))
             loc.SetLanguage(settings.Language);
@@ -504,19 +352,12 @@ public partial class App : Application
         AppHost.Get<TriggerService>().Apply(settings);
         AppHost.Get<ImageMemoryGate>().ManualLimit = AppSettings.NormalizeImageParallelism(settings.ImageParallelism);
         AppHost.Get<ConverterCatalog>().Priority = settings.EnginePriority;
-        if (ownCopiesChanged || routesChanged)
+        // Fase 2 (Akurasi Word): the catalog gates the Word engine on this, so toggling it applies at once.
+        AppHost.Get<ConverterCatalog>().UseWordAccuracy = settings.UseWordAccuracy;
+        if (ownCopiesChanged)
         {
             AppHost.Get<ConverterCatalog>().Refresh();
             AppHost.Get<EngineDownloadService>().RefreshStatus();
-        }
-        if (aiServerChanged)
-        {
-            // The translator's status is cached: ask the server now chosen, then show its answer.
-            _ = Task.Run(() =>
-            {
-                Filee.Engines.Translation.TranslatorConverter.PerformCheck();
-                Dispatcher.UIThread.Post(() => AppHost.Get<ConverterCatalog>().Refresh());
-            });
         }
         AppHost.Get<SystemIntegrationService>().Apply(settings);
     }

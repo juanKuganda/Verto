@@ -9,15 +9,10 @@ using Filee.Core.Formats;
 namespace Filee.Core.Conversion;
 
 /// <summary>One hop of a route.</summary>
-/// <param name="FrameSequence">The hop saves every frame of a video (<see cref="ConversionEdge.FrameSequence"/>).</param>
 /// <param name="Unshaped">The hop draws text without complex-script shaping (<see cref="ConversionEdge.Unshaped"/>).</param>
-/// <param name="MotionPhoto">The hop takes the video of a Live / Motion Photo (<see cref="ConversionEdge.MotionPhoto"/>).</param>
-/// <param name="LivePhoto">The hop makes a Live / Motion Photo of a video (<see cref="ConversionEdge.LivePhoto"/>).</param>
-/// <param name="Caption">The hop transcribes speech to SRT subtitles using Whisper (<see cref="ConversionEdge.Caption"/>).</param>
 /// <param name="Metadata">The hop writes metadata changes only (<see cref="ConversionEdge.Metadata"/>).</param>
-public sealed record RouteStep(IConverter Converter, string From, string To, bool FrameSequence = false, bool Unshaped = false,
-    bool MotionPhoto = false, bool LivePhoto = false, bool Caption = false, bool Translate = false, bool Metadata = false,
-    bool Upscale = false);
+public sealed record RouteStep(IConverter Converter, string From, string To, bool Unshaped = false,
+    bool Translate = false, bool Metadata = false);
 
 /// <summary>A planned conversion from one format to another.</summary>
 public sealed record Route(IReadOnlyList<RouteStep> Steps, int Cost)
@@ -59,42 +54,9 @@ public sealed class RoutePlanner
     }
 
     /// <summary>Returns the cheapest route, or <c>null</c> if the conversion is impossible.</summary>
-    /// <param name="frames">
-    /// Save every frame of a video (<see cref="Presets.Preset.SavesFramesOf"/>): the route is one
-    /// <see cref="ConversionEdge.FrameSequence"/> edge from <paramref name="from"/> to <paramref name="to"/>, or none.
-    /// Without it those edges are never taken.
-    /// </param>
-    /// <param name="shaping">
-    /// The source has text that needs complex-script shaping — or letters the unshaped engine has no widths for
-    /// (outside ASCII and Latin-1 other than full-width CJK): <see cref="ConversionEdge.Unshaped"/> edges are
-    /// left out.
-    /// </param>
-    /// <param name="motionPhoto">
-    /// Take the video of a Live / Motion Photo (<see cref="Presets.Preset.ExtractsMotionOf"/>): the route is one
-    /// <see cref="ConversionEdge.MotionPhoto"/> edge, or none. Without it those edges are never taken.
-    /// </param>
-    /// <param name="livePhoto">
-    /// Make a Live / Motion Photo of a video (<see cref="Presets.Preset.MakesLivePhotoOf"/>): the route is one
-    /// <see cref="ConversionEdge.LivePhoto"/> edge, or none. Without it those edges are never taken.
-    /// </param>
-    /// <param name="ocr">
-    /// Recognize the text first (<see cref="Presets.Preset.RecognizesTextOf"/>): an <see cref="ConversionEdge.Ocr"/>
-    /// edge to PDF, from the file itself or from a PNG of a picture Tesseract can't read, then the cheapest route from
-    /// that PDF on. Without it those edges are never taken.
-    /// </param>
-    /// <param name="ocrThrough">
-    /// With <paramref name="ocr"/>, for a picture: made into this picture format first (by an engine that applies the
-    /// image options), and the text recognized on that. "Clean scan" (#1512) cleans the page before Tesseract reads it.
-    /// </param>
-    /// <param name="caption">Transcribe speech to SRT subtitles using Whisper (<see cref="Presets.Preset.CaptionsVideo"/>).</param>
-    /// <param name="metadata">
-    /// Write metadata changes only (<see cref="Presets.Preset.EditsMetadata"/>): the route is one
-    /// <see cref="ConversionEdge.Metadata"/> edge from the format to itself, or none. Without it those edges are never
-    /// taken.
-    /// </param>
-    public Route? Plan(string from, string to, bool frames = false, bool shaping = false, bool motionPhoto = false, bool livePhoto = false,
-        bool ocr = false, bool caption = false, bool translate = false, bool metadata = false, bool upscale = false,
-        string? ocrThrough = null)
+        public Route? Plan(string from, string to, bool shaping = false,
+        bool ocr = false, bool translate = false, bool metadata = false,
+        string? ocrThrough = null, bool removeBackgroundAi = false)
     {
         from = from.ToLowerInvariant();
         to = to.ToLowerInvariant();
@@ -106,67 +68,21 @@ public sealed class RoutePlanner
             return writer.Converter is null ? null : new Route([new RouteStep(writer.Converter, from, to, Metadata: true)], writer.Cost);
         }
 
+        if (removeBackgroundAi)
+            return PlanWithRemoveBackgroundAi(from, to, shaping);
+
         if (ocr)
             return PlanWithOcr(from, to, shaping, ocrThrough);
 
-        // Captions, then translated (#1743): Whisper writes the SRT or TXT, then the translator writes the same format
-        // in another language, its times unchanged.
-        if (caption && translate)
-        {
-            var captioned = Plan(from, to, caption: true);
-            var translator = EdgesFrom(to).Where(e => e.Edge.To == to && e.Edge.Translate).OrderBy(e => e.Cost).FirstOrDefault();
-            return captioned is null || translator.Converter is null
-                ? null
-                : new Route([.. captioned.Steps, new RouteStep(translator.Converter, to, to, Translate: true)], captioned.Cost + translator.Cost);
-        }
-
         if (translate)
             return PlanWithTranslate(from, to, shaping);
-
-        if (upscale)
-        {
-            var direct = EdgesFrom(from)
-                .Where(e => e.Edge.To == to && e.Edge.Upscale)
-                .OrderBy(e => e.Cost)
-                .FirstOrDefault();
-            if (direct.Converter is not null)
-                return new Route([new RouteStep(direct.Converter, from, to, Upscale: true)], direct.Cost);
-
-            var toPng = Plan(from, "png", shaping: shaping);
-            if (toPng is not null)
-            {
-                var fromPng = EdgesFrom("png")
-                    .Where(e => e.Edge.To == to && e.Edge.Upscale)
-                    .OrderBy(e => e.Cost)
-                    .FirstOrDefault();
-                if (fromPng.Converter is not null)
-                    return new Route([.. toPng.Steps, new RouteStep(fromPng.Converter, "png", to, Upscale: true)], toPng.Cost + fromPng.Cost);
-            }
-            return null;
-        }
-
-        if (frames || motionPhoto || livePhoto || caption)
-        {
-            // One of them: frames, then the video of a photo, then a photo of a video, then caption.
-            motionPhoto &= !frames;
-            livePhoto &= !frames && !motionPhoto;
-            caption &= !frames && !motionPhoto && !livePhoto;
-            var special = EdgesFrom(from)
-                .Where(e => e.Edge.To == to && (frames ? e.Edge.FrameSequence : motionPhoto ? e.Edge.MotionPhoto : livePhoto ? e.Edge.LivePhoto : caption ? e.Edge.Caption : false))
-                .OrderBy(e => e.Cost)
-                .FirstOrDefault();
-            return special.Converter is null
-                ? null
-                : new Route([new RouteStep(special.Converter, from, to, FrameSequence: frames, MotionPhoto: motionPhoto, LivePhoto: livePhoto, Caption: caption)],
-                    special.Cost);
-        }
 
         // Same-format "conversions" (re-encode, split, compress) must use an explicit self edge.
         if (from == to)
         {
             var best = EdgesFrom(from)
-                .Where(e => e.Edge.To == to && !e.Edge.FrameSequence && !e.Edge.MotionPhoto && !e.Edge.LivePhoto && !e.Edge.Ocr && !e.Edge.Caption && !e.Edge.Translate
-                    && !e.Edge.Metadata && !e.Edge.Upscale)
+                .Where(e => e.Edge.To == to && !e.Edge.Ocr && !e.Edge.Translate
+                    && !e.Edge.Metadata && !e.Edge.RemoveBackgroundAi)
                 .OrderBy(e => e.Cost)
                 .FirstOrDefault();
             return best.Converter is null
@@ -211,7 +127,7 @@ public sealed class RoutePlanner
             {
                 if (last && edge.To != to)
                     continue; // no step left after this one
-                if (edge.To == edge.From || edge.FrameSequence || edge.MotionPhoto || edge.LivePhoto || edge.Ocr || edge.Translate || edge.Caption || edge.Upscale
+                if (edge.To == edge.From || edge.Ocr || edge.Translate || edge.RemoveBackgroundAi
                     || (edge.ImageSourcesOnly && !imageSource) || (edge.NotForImageSources && imageSource)
                     || (edge.Unshaped && shaping)
                     || (edge.Sources is { } sources && !sources.Contains(from))
@@ -246,15 +162,11 @@ public sealed class RoutePlanner
     }
 
     /// <summary>True if <paramref name="from"/> can be converted to <paramref name="to"/>.</summary>
-    /// <param name="frames">Every frame of a video as pictures (see <see cref="Plan"/>).</param>
-    /// <param name="motionPhoto">The video of a Live / Motion Photo (see <see cref="Plan"/>).</param>
-    /// <param name="livePhoto">A Live / Motion Photo of a video (see <see cref="Plan"/>).</param>
-    /// <param name="ocr">Recognize the text first (see <see cref="Plan"/>).</param>
-    /// <param name="caption">Transcribe speech to SRT subtitles using Whisper (see <see cref="Plan"/>).</param>
-    /// <param name="metadata">Write metadata changes only (see <see cref="Plan"/>).</param>
-    public bool CanConvert(string from, string to, bool frames = false, bool motionPhoto = false, bool livePhoto = false, bool ocr = false, bool caption = false, bool translate = false,
-        bool metadata = false, bool upscale = false) =>
-        Plan(from, to, frames, motionPhoto: motionPhoto, livePhoto: livePhoto, ocr: ocr, caption: caption, translate: translate, metadata: metadata, upscale: upscale) is not null;
+                /// <param name="ocr">Recognize the text first (see <see cref="Plan"/>).</param>
+        /// <param name="metadata">Write metadata changes only (see <see cref="Plan"/>).</param>
+    public bool CanConvert(string from, string to, bool ocr = false, bool translate = false,
+        bool metadata = false) =>
+        Plan(from, to, ocr: ocr, translate: translate, metadata: metadata) is not null;
 
     /// <summary>The engine <paramref name="converterId"/> is among those planned over, for work it does outside a route (PDF/A).</summary>
     public bool Includes(string converterId) =>
@@ -267,12 +179,11 @@ public sealed class RoutePlanner
     /// file inside can't become <paramref name="to"/>.
     /// </summary>
     /// <param name="reprocess">
-    /// Even when <paramref name="through"/> already equals <paramref name="to"/>, append a same-format conversion step
-    /// (for example a fragmented MP4 playlist opened to MP4 and then re-encoded by FFmpeg for "Compress video").
+    /// Even when <paramref name="through"/> already equals <paramref name="to"/>, append a same-format conversion step.
     /// </param>
-    public Route? PlanThrough(string from, string through, string to, bool frames = false, bool shaping = false, bool motionPhoto = false,
-        bool livePhoto = false, bool ocr = false, bool caption = false, bool translate = false, bool upscale = false,
-        bool reprocess = false)
+    public Route? PlanThrough(string from, string through, string to, bool shaping = false,
+        bool ocr = false, bool translate = false,
+        bool reprocess = false, bool removeBackgroundAi = false)
     {
         from = from.ToLowerInvariant();
         through = through.ToLowerInvariant();
@@ -284,9 +195,9 @@ public sealed class RoutePlanner
         if (open.Converter is null)
             return null;
         var step = new RouteStep(open.Converter, from, through);
-        if (through == to && !(frames || motionPhoto || livePhoto || ocr || caption || translate || upscale || reprocess))
+        if (through == to && !(ocr || translate || reprocess || removeBackgroundAi))
             return new Route([step], open.Cost);
-        return Plan(through, to, frames, shaping, motionPhoto, livePhoto, ocr, caption, translate, upscale: upscale) is { } rest
+        return Plan(through, to, shaping, ocr, translate, removeBackgroundAi: removeBackgroundAi) is { } rest
             ? new Route([step, .. rest.Steps], open.Cost + rest.Cost)
             : null;
     }
@@ -299,26 +210,6 @@ public sealed class RoutePlanner
             .FirstOrDefault();
         if (direct.Converter is not null)
             return new Route([new RouteStep(direct.Converter, from, to, Translate: true)], direct.Cost);
-
-        if (from is "azw3" or "mobi" or "azw" or "prc")
-        {
-            var toEpub = EdgesFrom(from)
-                .Where(e => e.Edge.To == "epub" && e.Edge.Translate)
-                .OrderBy(e => e.Cost)
-                .FirstOrDefault();
-            if (toEpub.Converter is null)
-                return null;
-
-            var translateStep = new RouteStep(toEpub.Converter, from, "epub", Translate: true);
-            if (to == "epub")
-                return new Route([translateStep], toEpub.Cost);
-
-            var rest = Plan("epub", to, shaping: shaping);
-            if (rest is null)
-                return null;
-
-            return new Route([translateStep, .. rest.Steps], toEpub.Cost + rest.Cost);
-        }
 
         var selfTranslate = EdgesFrom(from)
             .Where(e => e.Edge.To == from && e.Edge.Translate)
@@ -335,6 +226,34 @@ public sealed class RoutePlanner
         return null;
     }
 
+    /// <summary>
+    /// Fase 3: a route that ends in the RMBG cut-out. A direct AI edge from the source format wins; otherwise
+    /// the picture first becomes a PNG by an ordinary route and the AI edge runs from there. Null when the
+    /// model is not downloaded (the engine is unavailable, so no AI edge exists) or the source is not a
+    /// picture the ordinary planner can turn into a PNG: the caller reports that, never a plain fallback.
+    /// </summary>
+    private Route? PlanWithRemoveBackgroundAi(string from, string to, bool shaping)
+    {
+        if (to != "png")
+            return null;
+        var direct = EdgesFrom(from)
+            .Where(e => e.Edge.To == "png" && e.Edge.RemoveBackgroundAi)
+            .OrderBy(e => e.Cost).FirstOrDefault();
+        if (direct.Converter is not null)
+            return new Route([new RouteStep(direct.Converter, from, "png")], direct.Cost);
+        if (from == "png")
+            return null;
+        var ai = EdgesFrom("png")
+            .Where(e => e.Edge.To == "png" && e.Edge.RemoveBackgroundAi)
+            .OrderBy(e => e.Cost).FirstOrDefault();
+        if (ai.Converter is null)
+            return null;
+        var first = Plan(from, "png", shaping);
+        return first is null
+            ? null
+            : new Route([.. first.Steps, new RouteStep(ai.Converter, "png", "png")], first.Cost + ai.Cost);
+    }
+
     private Route? PlanWithOcr(string from, string to, bool shaping, string? through)
     {
         var steps = new List<RouteStep>();
@@ -343,7 +262,7 @@ public sealed class RoutePlanner
         through ??= OcrEdge(from).Converter is null ? "png" : null;
         if (through is not null)
         {
-            // A picture Tesseract can't open (HEIC, PSD, …) becomes a PNG first; a clean scan, the picture asked for.
+            // A picture OCR can't open (HEIC, PSD, …) becomes a PNG first; a clean scan, the picture asked for.
             if (FormatRegistry.FindById(from)?.Category != FormatCategory.Image || Plan(from, through, shaping: shaping) is not { } first)
                 return null;
             steps.AddRange(first.Steps);

@@ -1,9 +1,7 @@
-// End-to-end tests of the "filee" command: real engines, a temporary settings folder, files in a temporary folder.
+// End-to-end tests of the "verto" command: real engines, a temporary settings folder, files in a temporary folder.
 
-using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text.Json;
-using System.Xml.Linq;
 using Filee.Core.Conversion;
 using Filee.Core.Formats;
 using Filee.Core.Localization;
@@ -21,24 +19,6 @@ namespace Filee.Cli.Tests;
 [Collection("Cli")] // shares EngineEnvironment state with EnginesCommandTests
 public sealed class CliTests : IDisposable
 {
-    [Fact]
-    public async Task Udf_filesystem_option_creates_a_readable_image_and_rejects_other_targets()
-    {
-        var folder = Directory.CreateDirectory(Path.Combine(_folder, "udf-source")).FullName;
-        Directory.CreateDirectory(Path.Combine(folder, "empty"));
-        var name = new string('a', 100) + ".txt";
-        File.WriteAllText(Path.Combine(folder, name), "CLI UDF");
-        var result = await Run("convert", folder, "--to", "iso", "--iso-filesystem", "udf201", "--output", _folder);
-        Assert.True(result.Code == 0, result.Errors + result.Output);
-        using var image = File.OpenRead(folder + ".iso");
-        using var udf = new DiscUtils.Udf.UdfReader(image);
-        Assert.True(udf.DirectoryExists("empty"));
-        using var reader = new StreamReader(udf.OpenFile(name, FileMode.Open));
-        Assert.Equal("CLI UDF", reader.ReadToEnd());
-        var rejected = await Run("convert", folder, "--to", "zip", "--iso-filesystem", "udf201");
-        Assert.NotEqual(0, rejected.Code);
-        Assert.Contains("requires an ISO target", rejected.Errors);
-    }
 
     /// <summary>
     /// A saved preset's Camera RAW settings develop a RAW from the command line too (#1551); "adjust each picture" asks
@@ -71,130 +51,6 @@ public sealed class CliTests : IDisposable
         }
 
         Assert.True(await Mean("raw-darker") < await Mean("raw-plain") - 10);
-    }
-
-    [Theory]
-    [InlineData("joliet", "MY_DISC")]
-    [InlineData("udf201", "My disc")]
-    [InlineData("joliet", "")]
-    public async Task Iso_label_option_overrides_without_changing_a_saved_preset(string filesystem, string label)
-    {
-        var folder = Directory.CreateDirectory(Path.Combine(_folder, "label-source")).FullName;
-        File.WriteAllText(Path.Combine(folder, "input.txt"), "label contents");
-        var preset = new Filee.Core.Presets.Preset { Id = "label-test", Name = "Label", TargetFormat = "iso", Archive = { IsoVolumeLabel = "SAVED", AskIsoVolumeLabel = true } };
-        var store = new Filee.Core.Settings.UserDataStore(_settings);
-        store.Load();
-        store.Presets.Add(preset);
-        store.SaveLibrary();
-        var result = await Run("convert", folder, "--preset", "label-test", "--iso-filesystem", filesystem, "--iso-label", label, "--output", _folder);
-        Assert.True(result.Code == 0, result.Errors + result.Output);
-        using var image = File.OpenRead(folder + ".iso");
-        using DiscUtils.DiscFileSystem fs = filesystem == "udf201" ? new DiscUtils.Udf.UdfReader(image) : new DiscUtils.Iso9660.CDReader(image, true);
-        Assert.Equal(label.Length == 0 ? "label-source" : label, fs.VolumeLabel);
-        var reloaded = new Filee.Core.Settings.UserDataStore(_settings);
-        reloaded.Load();
-        Assert.Equal("SAVED", reloaded.FindPreset("label-test")!.Archive.IsoVolumeLabel);
-        Assert.True(reloaded.FindPreset("label-test")!.Archive.AskIsoVolumeLabel);
-        var wrongTarget = await Run("convert", folder, "--to", "zip", "--iso-label", label);
-        Assert.NotEqual(0, wrongTarget.Code);
-        Assert.Contains("requires an ISO target", wrongTarget.Errors);
-        var invalid = await Run("convert", folder, "--to", "iso", "--iso-label", "bad/label");
-        Assert.NotEqual(0, invalid.Code);
-        Assert.Contains("Invalid ISO label", invalid.Errors);
-    }
-
-    [Fact]
-    public async Task Iso_labels_are_derived_per_input_in_a_multi_folder_command()
-    {
-        var first = Directory.CreateDirectory(Path.Combine(_folder, "first.dir")).FullName;
-        var second = Directory.CreateDirectory(Path.Combine(_folder, "second")).FullName;
-        var result = await Run("convert", first, second, "--to", "iso", "--output", _folder);
-        Assert.True(result.Code == 0, result.Errors + result.Output);
-        foreach (var (folder, expected) in new[] { (first, "first.dir"), (second, "second") })
-        {
-            using var stream = File.OpenRead(folder + ".iso");
-            using var iso = new DiscUtils.Iso9660.CDReader(stream, true);
-            Assert.Equal(expected, iso.VolumeLabel);
-        }
-    }
-
-    [Fact]
-    public async Task Same_audio_takes_a_films_sound_out_as_it_is()
-    {
-        // #1490: "--to same-audio", the CLI's name for "Same format as the audio".
-        var ffmpeg = new Filee.Engines.Media.FfmpegConverter().GetStatus();
-        Assert.SkipUnless(ffmpeg.IsAvailable, "FFmpeg is not installed.");
-        var film = Path.Combine(_folder, "film.mkv");
-        var made = await ProcessRunner.RunAsync(ffmpeg.Detail!,
-            ["-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=64x64:rate=10:duration=1",
-             "-f", "lavfi", "-i", "sine=duration=1", "-c:v", "mpeg4", "-c:a", "libopus", film],
-            TimeSpan.FromMinutes(1), CancellationToken.None);
-        Assert.True(made.ExitCode == 0, made.StandardError);
-
-        var result = await Run("convert", film, "--to", "same-audio", "--output", _folder);
-        Assert.True(result.Code == 0, result.Errors + result.Output);
-        Assert.True(File.Exists(Path.Combine(_folder, "film.opus")));
-    }
-
-    [Fact]
-    public async Task Folder_to_zip_keeps_the_folder_tree_instead_of_converting_its_individual_files()
-    {
-        Assert.SkipUnless(new Filee.Engines.Archives.ArchiveConverter().GetStatus().IsAvailable, "Bundled 7-Zip is required.");
-        var folder = Directory.CreateDirectory(Path.Combine(_folder, "photos.jpg")).FullName;
-        Directory.CreateDirectory(Path.Combine(folder, "empty"));
-        await File.WriteAllTextAsync(Path.Combine(folder, "input.txt"), "folder contents", TestContext.Current.CancellationToken);
-        var result = await Run("convert", folder, "--to", "zip", "--output", _folder);
-        Assert.True(result.Code == 0, result.Errors + result.Output);
-        using var archive = System.IO.Compression.ZipFile.OpenRead(folder + ".zip");
-        Assert.NotNull(archive.GetEntry("photos.jpg/empty/"));
-        using var reader = new StreamReader(archive.GetEntry("photos.jpg/input.txt")!.Open());
-        Assert.Equal("folder contents", reader.ReadToEnd());
-    }
-
-    [Fact]
-    public async Task Folder_to_iso_uses_the_folder_itself_and_preserves_a_dotted_name()
-    {
-        var folder = Directory.CreateDirectory(Path.Combine(_folder, "photos.jpg")).FullName;
-        await File.WriteAllTextAsync(Path.Combine(folder, "input.txt"), "ISO contents", TestContext.Current.CancellationToken);
-        var result = await Run("convert", folder, "--to", "iso", "--output", _folder);
-        Assert.True(result.Code == 0, result.Errors + result.Output);
-        Assert.True(File.Exists(folder + ".iso"));
-        Assert.True(File.Exists(Path.Combine(folder, "input.txt")));
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Drive_root_to_iso_is_refused_clearly_without_writing_an_image(bool json)
-    {
-        var output = Path.Combine(_folder, "root-output");
-        var args = new List<string> { "convert", Path.GetPathRoot(_folder)!, "--to", "iso", "--output", output };
-        if (json) args.AddRange(["--json", "--quiet"]);
-
-        var result = await Run(args.ToArray());
-
-        Assert.Equal(1, result.Code);
-        Assert.Contains("Select a folder inside", result.Output + result.Errors);
-        Assert.False(Directory.Exists(output));
-        if (json)
-        {
-            using var document = JsonDocument.Parse(result.Output);
-            Assert.Equal(1, document.RootElement.GetProperty("failed").GetInt32());
-            Assert.Equal(0, document.RootElement.GetProperty("converted").GetInt32());
-            Assert.Equal("error.iso_root", document.RootElement.GetProperty("files")[0].GetProperty("errorKey").GetString());
-        }
-    }
-
-    [Fact]
-    public async Task Zip_to_iso_converts_archive_contents_without_manual_extraction()
-    {
-        var input = Path.Combine(_folder, "backup.zip");
-        using (var zip = System.IO.Compression.ZipFile.Open(input, System.IO.Compression.ZipArchiveMode.Create))
-        using (var writer = new StreamWriter(zip.CreateEntry("contents.txt").Open())) writer.Write("archived contents");
-        var result = await Run("convert", input, "--to", "iso", "--output", _folder);
-        Assert.True(result.Code == 0, result.Errors + result.Output);
-        Assert.True(File.Exists(Path.Combine(_folder, "backup.iso")));
-        Assert.True(File.Exists(input));
     }
 
     private readonly string _folder = Directory.CreateTempSubdirectory("filee-cli-").FullName;
@@ -278,92 +134,7 @@ public sealed class CliTests : IDisposable
         }
     }
 
-    /// <summary>L2: mixed real conversions are normalized only after their intermediate PDFs have been produced.</summary>
-    [Fact]
-    public async Task Merge_paper_mixed_inputs_keep_the_sum_of_individually_converted_pages()
-    {
-        Assert.SkipUnless(new Filee.Engines.Office.LibreOfficeConverter(new EngineEnvironment(_settings)).GetStatus().IsAvailable,
-            "LibreOffice is required for the mixed DOCX/XLSX integration case.");
-        var docx = OfficeFile("document.docx", spreadsheet: false);
-        var xlsx = OfficeFile("workbook.xlsx", spreadsheet: true);
-        var store = new UserDataStore(_settings);
-        store.Load();
-        store.Settings.LibreOfficeForDocuments = true;
-        store.Settings.LibreOfficeForSheets = true;
-        store.SaveSettings();
-        AddPresets(
-            new Preset { Id = "merge-paper-individual", TargetFormat = "pdf" },
-            new Preset
-            {
-                Id = "merge-paper-mixed",
-                TargetFormat = "pdf",
-                Pdf = { MergeIntoSingle = true, NormalizeMergePaper = true, MergeOrientation = PdfSheetOrientation.Portrait },
-            });
-        var inputs = new[] { SizedPdf("source.pdf", 842, DateTime.UnixEpoch, 596), Png("picture.png"), docx, xlsx };
-        var protectedPaths = inputs.Append(Path.Combine(_settings, "presets.json")).ToArray();
-        var hashes = protectedPaths.Select(FileHash).ToArray();
-        var pages = 0;
-        for (var i = 0; i < inputs.Length; i++)
-        {
-            var individual = Path.Combine(_folder, $"individual-{i}");
-            var result = await Run("convert", inputs[i], "--preset", "merge-paper-individual", "-o", individual);
-            Assert.True(result.Code == 0, result.Errors + result.Output);
-            using var pdf = PdfReader.Open(Assert.Single(Directory.GetFiles(individual, "*.pdf")), PdfDocumentOpenMode.Import);
-            Assert.True(pdf.PageCount > 0);
-            pages += pdf.PageCount;
-        }
-        var output = Path.Combine(_folder, "mixed");
-        var merge = await Run(["convert", .. inputs, "--preset", "merge-paper-mixed", "-o", output]);
-        Assert.True(merge.Code == 0, merge.Errors + merge.Output);
-        using var merged = PdfReader.Open(Assert.Single(Directory.GetFiles(output, "*.pdf")), PdfDocumentOpenMode.Import);
-        Assert.Equal(pages, merged.PageCount);
-        foreach (var page in merged.Pages)
-            AssertMergePage(page, 595.28, 841.89, normalized: true);
-        Assert.Equal(hashes, protectedPaths.Select(FileHash));
-    }
-
     private static string FileHash(string path) => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
-
-    private string OfficeFile(string name, bool spreadsheet)
-    {
-        var path = Path.Combine(_folder, name);
-        using var zip = System.IO.Compression.ZipFile.Open(path, System.IO.Compression.ZipArchiveMode.Create);
-        void Part(string part, string xml)
-        {
-            var entry = zip.CreateEntry(part);
-            entry.LastWriteTime = new DateTimeOffset(2024, 3, 1, 0, 0, 0, TimeSpan.Zero);
-            using var writer = new StreamWriter(entry.Open());
-            writer.Write(xml);
-        }
-        const string rel = "http://schemas.openxmlformats.org/package/2006/relationships";
-        const string office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-        var main = spreadsheet ? "xl/workbook.xml" : "word/document.xml";
-        var type = spreadsheet ? "spreadsheetml.sheet" : "wordprocessingml.document";
-        Part("[Content_Types].xml", $"""
-            <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
-            <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
-            <Default Extension="xml" ContentType="application/xml"/>
-            <Override PartName="/{main}" ContentType="application/vnd.openxmlformats-officedocument.{type}.main+xml"/>
-            {(spreadsheet ? "<Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>" : "")}
-            </Types>
-            """);
-        Part("_rels/.rels", $"<Relationships xmlns=\"{rel}\"><Relationship Id=\"rId1\" Type=\"{office}/officeDocument\" Target=\"{main}\"/></Relationships>");
-        if (spreadsheet)
-        {
-            Part(main, $"<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"{office}\"><sheets><sheet name=\"QA\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>");
-            Part("xl/_rels/workbook.xml.rels", $"<Relationships xmlns=\"{rel}\"><Relationship Id=\"rId1\" Type=\"{office}/worksheet\" Target=\"worksheets/sheet1.xml\"/></Relationships>");
-            Part("xl/worksheets/sheet1.xml", """
-                <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
-                <row r="1"><c r="A1" t="inlineStr"><is><t>Merge paper sheet</t></is></c></row></sheetData></worksheet>
-                """);
-        }
-        else
-            Part(main, """
-                <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-                <w:body><w:p><w:r><w:t>Merge paper document</w:t></w:r></w:p></w:body></w:document>
-                """);
-        return path;
-    }
 
     private static void AssertMergePage(PdfPage page, double width, double height, bool normalized)
     {
@@ -525,51 +296,14 @@ public sealed class CliTests : IDisposable
         Assert.StartsWith(error, CliOptions.Parse(args).Error);
     }
 
-    /// <summary>--password (#1791): taken as it is, a leading dash too; "-" means read it from the input.</summary>
-    [Theory]
-    [InlineData("--password", "-", "-")]
-    [InlineData("--password", "-starts-with-dash", "-starts-with-dash")]
-    [InlineData("--password=a=b", null, "a=b")]
-    public void Password_is_taken_as_it_is(string option, string? value, string expected)
-    {
-        string[] args = value is null ? ["convert", "a.zip", "--to", "folder", option] : ["convert", "a.zip", "--to", "folder", option, value];
-        var options = CliOptions.Parse(args);
-        Assert.Null(options.Error);
-        Assert.Equal(expected, options.ArchivePassword);
-        Assert.Equal(["a.zip"], options.Inputs);
-        Assert.Equal("--password needs a value.", CliOptions.Parse(["convert", "a.zip", "--to", "folder", "--password"]).Error);
-    }
-
-    /// <summary>--split-every with a length (#1259): parts of a video; a plain number stays pages of a PDF.</summary>
-    [Theory]
-    [InlineData("50", 50, null)]
-    [InlineData("90s", null, 90)]
-    [InlineData("10m", null, 600)]
-    [InlineData("10min", null, 600)]
-    [InlineData("2.5m", null, 150)]
-    [InlineData("1h30m", null, 5400)]
-    [InlineData("1H", null, 3600)]
-    [InlineData("10:00", null, 600)]
-    [InlineData("1:30:00", null, 5400)]
-    public void Split_every_takes_pages_or_a_length_of_video(string value, int? pages, int? seconds)
-    {
-        var options = CliOptions.Parse(["convert", "a.mp4", "--to", "mp4", "--split-every", value]);
-        Assert.Null(options.Error);
-        Assert.Equal((pages, seconds), (options.SplitEvery, options.SplitEverySeconds));
-    }
-
-    [Theory]
-    [InlineData("10x")]
-    [InlineData("m")]
-    [InlineData("1:2:3:4")]
-    [InlineData("0s")]
-    [InlineData("25h")]
-    public void Split_every_refuses_what_is_neither_pages_nor_a_length(string value) =>
-        Assert.StartsWith("--split-every must be", CliOptions.Parse(["convert", "a.mp4", "--to", "mp4", "--split-every", value]).Error);
-
+    /// <summary>--split-every with a plain number: pages of a PDF.</summary>
     [Fact]
-    public void Split_every_does_not_take_a_negative_length_as_its_value() =>
-        Assert.Equal("--split-every needs a value.", CliOptions.Parse(["convert", "a.mp4", "--to", "mp4", "--split-every", "-5m"]).Error);
+    public void Split_every_takes_pages()
+    {
+        var options = CliOptions.Parse(["convert", "a.pdf", "--to", "pdf", "--split-every", "50"]);
+        Assert.Null(options.Error);
+        Assert.Equal(50, options.SplitEvery);
+    }
 
     [Fact]
     public void Sort_is_refused_by_watch_rather_than_ignored() =>
@@ -652,12 +386,11 @@ public sealed class CliTests : IDisposable
     [Fact]
     public void Only_the_first_equals_sign_ends_the_option_name()
     {
-        var options = CliOptions.Parse(["convert", "a.png", "--to", "iso", "--output=a=b", "--quality=80", "--iso-label=My disc", "--from=x=y"]);
+        var options = CliOptions.Parse(["convert", "a.png", "--to", "jpg", "--output=a=b", "--quality=80", "--from=x=y"]);
 
         Assert.Null(options.Error);
         Assert.Equal("a=b", options.Output);
         Assert.Equal(80, options.Quality);
-        Assert.Equal("My disc", options.IsoLabel);
         Assert.Equal(["x=y"], options.From);
     }
 
@@ -714,77 +447,16 @@ public sealed class CliTests : IDisposable
     public async Task Converts_to_a_format_of_a_turned_off_field()
     {
         File.WriteAllText(Path.Combine(_settings, "settings.json"), """{"schemaVersion":58,"turnedOffFields":["video-pro"]}""");
-        var srt = Path.Combine(_folder, "a.srt");
-        File.WriteAllText(srt, "1\n00:00:01,000 --> 00:00:02,000\nHello\n");
-        var (code, output, errors) = await Run("convert", srt, "--to", "ass");
+        var md = Path.Combine(_folder, "a.md");
+        File.WriteAllText(md, "# Hello\n");
+        var (code, output, errors) = await Run("convert", md, "--to", "html");
         Assert.True(code == Cli.Success, output + errors);
-        var result = Path.Combine(_folder, "a.ass");
+        var result = Path.Combine(_folder, "a.html");
         Assert.True(File.Exists(result));
         Assert.True(new FileInfo(result).Length > 0);
-        (code, output, errors) = await Run("formats", "srt");
+        (code, output, errors) = await Run("formats", "md");
         Assert.True(code == Cli.Success, errors);
-        Assert.Contains("ass", output);
-    }
-
-    private static readonly ushort[] FitCrcTable =
-        [0x0000, 0xCC01, 0xD801, 0x1400, 0xF001, 0x3C00, 0x2800, 0xE401, 0xA001, 0x6C00, 0x7800, 0xB401, 0x5000, 0x9C01, 0x8801, 0x4400];
-
-    private static ushort FitCrc(IEnumerable<byte> bytes)
-    {
-        ushort crc = 0;
-        foreach (var b in bytes)
-        {
-            crc = (ushort)((crc >> 4) ^ FitCrcTable[crc & 0xF] ^ FitCrcTable[b & 0xF]);
-            crc = (ushort)((crc >> 4) ^ FitCrcTable[crc & 0xF] ^ FitCrcTable[b >> 4]);
-        }
-        return crc;
-    }
-
-    /// <summary>A FIT activity built from the protocol: a 14-byte header, an activity file_id, one record
-    /// definition (timestamp, latitude, longitude) with a message per point, and the header and file CRCs.</summary>
-    private static byte[] FitActivity(params (uint Time, int Lat, int Lon)[] points)
-    {
-        var data = new List<byte> { 0x40, 0, 0, 0, 0, 1, 0, 1, 0, 0x00, 4 };
-        data.AddRange([0x41, 0, 0, 20, 0, 3, 253, 4, 0x86, 0, 4, 0x85, 1, 4, 0x85]);
-        var value = new byte[4];
-        foreach (var (time, lat, lon) in points)
-        {
-            data.Add(0x01);
-            BinaryPrimitives.WriteUInt32LittleEndian(value, time);
-            data.AddRange(value);
-            BinaryPrimitives.WriteInt32LittleEndian(value, lat);
-            data.AddRange(value);
-            BinaryPrimitives.WriteInt32LittleEndian(value, lon);
-            data.AddRange(value);
-        }
-        var file = new List<byte> { 14, 0x10, 0x34, 0x08 };
-        BinaryPrimitives.WriteInt32LittleEndian(value, data.Count);
-        file.AddRange(value);
-        file.AddRange(".FIT"u8.ToArray());
-        var headerCrc = FitCrc(file);
-        file.AddRange([(byte)headerCrc, (byte)(headerCrc >> 8)]);
-        file.AddRange(data);
-        var fileCrc = FitCrc(file);
-        file.AddRange([(byte)fileCrc, (byte)(fileCrc >> 8)]);
-        return [.. file];
-    }
-
-    [Fact]
-    public async Task Fit_activity_converts_to_gpx_with_point_times_using_the_builtin_preset()
-    {
-        var fit = Path.Combine(_folder, "ride.fit");
-        File.WriteAllBytes(fit, FitActivity((0x1000003B, 0x20000000, 0x40000000), (0x1000003C, 0x30000000, 0x30000000),
-            (0x1000003D, 0x40000000, 0x20000000)));
-
-        var (code, output, errors) = await Run("convert", fit, "--preset", "to-gpx");
-
-        Assert.Equal(Cli.Success, code);
-        Assert.Equal("", errors);
-        Assert.Contains("Converted 1 of 1", output);
-        var gpx = XDocument.Load(Path.Combine(_folder, "ride.gpx"));
-        var points = gpx.Descendants().Where(element => element.Name.LocalName == "trkpt").ToArray();
-        Assert.Equal(3, points.Length);
-        Assert.All(points, point => Assert.Single(point.Elements(), element => element.Name.LocalName == "time"));
+        Assert.Contains("html", output);
     }
 
     [Fact]
@@ -801,20 +473,6 @@ public sealed class CliTests : IDisposable
         Assert.Contains("Converted 2 of 2", output);
         Assert.True(File.Exists(Path.Combine(outFolder, "a.jpg")));
         Assert.True(File.Exists(Path.Combine(outFolder, "b.jpg")));
-    }
-
-    [Fact]
-    public async Task Zip_saves_the_result_of_each_file_as_one_zip()
-    {
-        var geojson = Path.Combine(_folder, "places.geojson");
-        File.WriteAllText(geojson, """{"type":"Feature","properties":{"n":1},"geometry":{"type":"Point","coordinates":[1,2]}}""");
-
-        var (code, _, _) = await Run("convert", geojson, "--to", "shp", "--zip");
-
-        Assert.Equal(Cli.Success, code);
-        using var zip = System.IO.Compression.ZipFile.OpenRead(Path.Combine(_folder, "places.zip"));
-        Assert.Equal(["places.cpg", "places.dbf", "places.prj", "places.shp", "places.shx"], zip.Entries.Select(e => e.Name).Order().ToArray());
-        Assert.False(File.Exists(Path.Combine(_folder, "places.shp")));
     }
 
     [Fact]
@@ -982,7 +640,7 @@ public sealed class CliTests : IDisposable
         var text = Path.Combine(_folder, "notes.txt");
         File.WriteAllText(text, "hello");
 
-        var (code, output, _) = await Run("convert", text, "--to", "mp3");
+        var (code, output, _) = await Run("convert", text, "--to", "xlsx");
 
         Assert.Equal(Cli.SomeFailed, code);
         Assert.Contains("fail", output);
@@ -1013,11 +671,6 @@ public sealed class CliTests : IDisposable
     [InlineData(new[] { "convert", "a.png", "--to", "pdf", "--split-every", "0" }, "--split-every")]
     [InlineData(new[] { "convert", "a.png", "--to", "pdf", "--split-parts", "1" }, "--split-parts")]
     [InlineData(new[] { "convert", "a.png", "--to", "pdf", "--split-every", "5", "--split-parts", "2" }, "either --split-every or --split-parts")]
-    [InlineData(new[] { "convert", "a.png", "--to", "mp4", "--split-every", "10m", "--split-parts", "2" }, "either --split-every or --split-parts")]
-    // Pages for a video, or a length for a PDF, would split nothing (#1259).
-    [InlineData(new[] { "convert", "a.png", "--to", "mp4", "--split-every", "10" }, "Give a length, e.g. 10s or 10m")]
-    [InlineData(new[] { "convert", "a.png", "--to", "mkv", "--split-every", "3" }, "--split-every 3 is a number of pages, but this makes videos")]
-    [InlineData(new[] { "convert", "a.png", "--to", "pdf", "--split-every", "10m" }, "--split-every 10m is a length of video, but this makes PDFs")]
     [InlineData(new[] { "convert", "a.png", "--preset", "pdf-split", "--split-every", "1:30" }, "Give a number of pages")]
     [InlineData(new[] { "frobnicate" }, "Unknown command")]
     public async Task Wrong_arguments_explain_themselves_with_exit_code_2(string[] args, string message)
@@ -1055,7 +708,6 @@ public sealed class CliTests : IDisposable
     [InlineData(new[] { "convert", "a.png", "--preset", "nosuchpreset", "--json" }, "cli.unknown_preset")]
     [InlineData(new[] { "convert", "a.png", "--preset", "rotate", "--json" }, "cli.unknown_preset")]
     [InlineData(new[] { "convert", "a.png", "--to", "jpg", "--iso-label", "x", "--json" }, "cli.usage")]
-    [InlineData(new[] { "convert", "a.png", "--to", "mp4", "--split-every", "10", "--json" }, "cli.usage")]
     [InlineData(new[] { "convert", "--to", "jpg", "--json" }, "cli.usage")]
     [InlineData(new[] { "convert", "a.png", "--to", "jpg", "--quality", "300", "--json" }, "cli.usage")]
     [InlineData(new[] { "convert", "a.png", "--json", "--to" }, "cli.usage")]
@@ -1077,7 +729,7 @@ public sealed class CliTests : IDisposable
         Assert.Empty(textOutput);
         var result = Result(output);
         Assert.Equal(key, result.GetProperty("errorKey").GetString());
-        Assert.Equal($"filee: {result.GetProperty("error").GetString()}", textErrors.Split('\n')[0].TrimEnd('\r'));
+        Assert.Equal($"verto: {result.GetProperty("error").GetString()}", textErrors.Split('\n')[0].TrimEnd('\r'));
         Assert.False(result.TryGetProperty("paths", out _));
     }
 
@@ -1099,8 +751,8 @@ public sealed class CliTests : IDisposable
         (code, output, errors) = await Run("convert", first, second, "--to", "jpg");
         Assert.Equal(Cli.UsageError, code);
         Assert.Empty(output);
-        Assert.Contains($"filee: not found: {first}", errors);
-        Assert.Contains($"filee: not found: {second}", errors);
+        Assert.Contains($"verto: not found: {first}", errors);
+        Assert.Contains($"verto: not found: {second}", errors);
     }
 
     [Fact]
@@ -1117,7 +769,7 @@ public sealed class CliTests : IDisposable
         (code, output, errors) = await Run("convert", empty, "--to", "jpg");
         Assert.Equal(Cli.NothingToDo, code);
         Assert.Empty(output);
-        Assert.Contains("filee: no files to convert.", errors);
+        Assert.Contains("verto: no files to convert.", errors);
     }
 
     [Fact]
@@ -1153,8 +805,8 @@ public sealed class CliTests : IDisposable
 
         Assert.Equal(Cli.UsageError, code);
         Assert.Empty(output);
-        Assert.Contains("filee: --settle must be a number of seconds.", errors);
-        Assert.Contains("Run 'filee help' for usage.", errors);
+        Assert.Contains("verto: --settle must be a number of seconds.", errors);
+        Assert.Contains("Run 'verto help' for usage.", errors);
     }
 
     /// <summary>With --json the same error is one JSON event line, as every other watch error is.</summary>
@@ -1188,7 +840,7 @@ public sealed class CliTests : IDisposable
 
         Assert.Equal(Cli.UsageError, code);
         Assert.False(opened);
-        Assert.Contains("filee: --settle must be a number of seconds.", errors.ToString());
+        Assert.Contains("verto: --settle must be a number of seconds.", errors.ToString());
     }
 
     [Fact]
@@ -1199,12 +851,12 @@ public sealed class CliTests : IDisposable
         var (code, output, errors) = await Run("convert", png, "--to", "jpg", "--json=x");
         Assert.Equal(Cli.UsageError, code);
         Assert.Empty(output);
-        Assert.Contains("filee: Unknown option '--json=x'.", errors);
+        Assert.Contains("verto: Unknown option '--json=x'.", errors);
 
         (code, output, errors) = await Run("frobnicate", "--", "--json");
         Assert.Equal(Cli.UsageError, code);
         Assert.Empty(output);
-        Assert.Contains("filee: Unknown command 'frobnicate'.", errors);
+        Assert.Contains("verto: Unknown command 'frobnicate'.", errors);
     }
 
     [Fact]
@@ -1302,19 +954,6 @@ public sealed class CliTests : IDisposable
     }
 
     [Fact]
-    public async Task Archives_list_folder_as_a_target()
-    {
-        var catalog = ArchiveCatalog();
-        var (code, output, _) = await RunWith(catalog, "formats", "zip");
-        Assert.Equal(Cli.Success, code);
-        Assert.Contains("folder", output);
-
-        (code, output, _) = await RunWith(catalog, "formats", "png");
-        Assert.Equal(Cli.Success, code);
-        Assert.DoesNotContain("folder", output);
-    }
-
-    [Fact]
     public async Task Formats_json_lists_every_format()
     {
         var (code, output, _) = await Run("formats", "--json");
@@ -1332,19 +971,18 @@ public sealed class CliTests : IDisposable
     [Fact]
     public async Task Formats_json_of_one_format_matches_the_text()
     {
-        var catalog = ArchiveCatalog();
-        var (code, text, _) = await RunWith(catalog, "formats", "zip");
+        var (code, text, _) = await Run("formats", "png");
         Assert.Equal(Cli.Success, code);
-        (code, var output, _) = await RunWith(catalog, "formats", "zip", "--json");
+        (code, var output, _) = await Run("formats", "png", "--json");
         Assert.Equal(Cli.Success, code);
 
         using var json = JsonDocument.Parse(output);
         var root = json.RootElement;
-        Assert.Equal("zip", root.GetProperty("id").GetString());
-        Assert.Equal("archive", root.GetProperty("category").GetString());
+        Assert.Equal("png", root.GetProperty("id").GetString());
+        Assert.Equal("image", root.GetProperty("category").GetString());
         var targets = root.GetProperty("targets").EnumerateArray().Select(e => e.GetString()!).ToList();
         var withEngines = root.GetProperty("withEngines").EnumerateArray().Select(e => e.GetString()!).ToList();
-        Assert.Contains("folder", targets.Concat(withEngines));
+        Assert.Contains("jpg", targets.Concat(withEngines));
         Assert.Empty(targets.Intersect(withEngines));
         foreach (var id in targets.Concat(withEngines))
             Assert.Contains(id, text);
@@ -1357,7 +995,7 @@ public sealed class CliTests : IDisposable
 
         Assert.Equal(Cli.Success, code);
         Assert.Equal(OperatingSystem.IsWindows(), output.Contains("png, jpg", StringComparison.Ordinal));
-        // Elsewhere no download would help (on Windows, FFmpeg adds HEIC and video).
+        // Elsewhere no download would help.
         Assert.Equal(OperatingSystem.IsWindows(), output.Contains("optional engines", StringComparison.Ordinal));
     }
 
@@ -1482,7 +1120,7 @@ public sealed class CliTests : IDisposable
 
         (code, output, _) = await Run("--version");
         Assert.Equal(Cli.Success, code);
-        Assert.StartsWith("filee ", output);
+        Assert.StartsWith("verto ", output);
     }
 
     [Fact]
@@ -1531,135 +1169,6 @@ public sealed class CliTests : IDisposable
         Assert.True(File.Exists(source));
     }
 
-    // ──────────── Windows bitmap fonts (#177): in-memory samples shared with the engine tests ────────────
-
-    private static readonly string[] FontFormats = ["ttf", "otf", "woff", "woff2", "eot"];
-
-    /// <summary>Writes a synthetic sample to <c>Name.fon</c> in this test's folder (or a subfolder).</summary>
-    private string Fon(string sample, string? folder = null)
-    {
-        folder = Path.Combine(_folder, folder ?? "");
-        Directory.CreateDirectory(folder);
-        var path = Path.Combine(folder, "Name.fon");
-        File.WriteAllBytes(path, FonBuilder.Sample(sample));
-        return path;
-    }
-
-    private static string[] Outputs(string json)
-    {
-        using var document = JsonDocument.Parse(json);
-        return [.. document.RootElement.GetProperty("files")[0].GetProperty("outputs").EnumerateArray().Select(o => o.GetString()!)];
-    }
-
-    [Fact]
-    public void Generated_fon_samples_are_written_to_cli_input()
-    {
-        foreach (var sample in new[] { "Fon-v2-fixed.fon", "Fon-multi.fon" })
-        {
-            var bytes = FonBuilder.Sample(sample);
-            Assert.Equal("MZ"u8.ToArray(), bytes[..2]);
-            Assert.Equal(bytes, File.ReadAllBytes(Fon(sample, Path.GetFileNameWithoutExtension(sample))));
-        }
-    }
-
-    [Theory]
-    [InlineData("ttf")]
-    [InlineData("otf")]
-    [InlineData("woff")]
-    [InlineData("woff2")]
-    [InlineData("eot")]
-    public async Task Fon_single_resource_omits_size_suffix_in_all_five_formats(string format)
-    {
-        var source = Fon("Fon-v2-fixed.fon");
-        var json = Path.Combine(_folder, "json");
-        var text = Path.Combine(_folder, "text");
-
-        var (code, output, errors) = await Run("convert", source, "--to", format, "-o", json, "--json");
-        Assert.Equal(Cli.Success, code);
-        OnlyEvents(errors);
-        Assert.Equal([Path.Combine(json, "Name." + format)], Outputs(output));
-        Assert.Equal(["Name." + format], Directory.EnumerateFiles(json).Select(Path.GetFileName));
-
-        (code, output, _) = await Run("convert", source, "--to", format, "-o", text);
-        Assert.Equal(Cli.Success, code);
-        Assert.Contains("Name." + format, output);
-        Assert.DoesNotContain("13px", output);
-        Assert.Equal(["Name." + format], Directory.EnumerateFiles(text).Select(Path.GetFileName));
-    }
-
-    [Fact]
-    public async Task Fon_reports_each_strike_and_obeys_conflicts()
-    {
-        var source = Fon("Fon-multi.fon");
-        string[] names = ["Name-13px.ttf", "Name-13px-2.ttf", "Name-14px.ttf"];
-
-        // No conflict, in each format: one file per RT_FONT resource, every path in the text and JSON output.
-        foreach (var format in FontFormats)
-        {
-            var clean = Path.Combine(_folder, "clean-" + format);
-            var (code, output, _) = await Run("convert", source, "--to", format, "-o", clean, "--json");
-            Assert.Equal(Cli.Success, code);
-            Assert.Equal(names.Select(n => Path.Combine(clean, Path.ChangeExtension(n, format))), Outputs(output));
-        }
-        var seed = Path.Combine(_folder, "clean-ttf");
-        var (textCode, text, _) = await Run("convert", source, "--to", "ttf", "-o", Path.Combine(_folder, "text"));
-        Assert.Equal(Cli.Success, textCode);
-        Assert.All(names, n => Assert.Contains(n, text));
-
-        // One size already there: skip writes the other two, rename and overwrite write three.
-        string Folder(string name)
-        {
-            var folder = Path.Combine(_folder, name);
-            Directory.CreateDirectory(folder);
-            File.WriteAllText(Path.Combine(folder, "Name-13px.ttf"), "old");
-            return folder;
-        }
-
-        var skip = Folder("skip");
-        var (skipCode, skipped, _) = await Run("convert", source, "--to", "ttf", "-o", skip, "--skip", "--json");
-        Assert.Equal(Cli.Success, skipCode);
-        Assert.Equal([Path.Combine(skip, "Name-13px-2.ttf"), Path.Combine(skip, "Name-14px.ttf")], Outputs(skipped));
-        Assert.Equal("old", File.ReadAllText(Path.Combine(skip, "Name-13px.ttf")));
-
-        var rename = Folder("rename");
-        var (renameCode, renamed, _) = await Run("convert", source, "--to", "ttf", "-o", rename, "--json");
-        Assert.Equal(Cli.Success, renameCode);
-        Assert.Equal([Path.Combine(rename, "Name-13px (2).ttf"), Path.Combine(rename, "Name-13px-2.ttf"), Path.Combine(rename, "Name-14px.ttf")],
-            Outputs(renamed));
-        Assert.Equal("old", File.ReadAllText(Path.Combine(rename, "Name-13px.ttf")));
-
-        var overwrite = Folder("overwrite");
-        var (overwriteCode, overwritten, _) = await Run("convert", source, "--to", "ttf", "-o", overwrite, "--overwrite", "--json");
-        Assert.Equal(Cli.Success, overwriteCode);
-        Assert.Equal(names.Select(n => Path.Combine(overwrite, n)), Outputs(overwritten));
-        Assert.All(names, n => Assert.Equal(File.ReadAllBytes(Path.Combine(seed, n)), File.ReadAllBytes(Path.Combine(overwrite, n))));
-
-        // Every size there: skipped, with no outputs.
-        var (allCode, all, _) = await Run("convert", source, "--to", "ttf", "-o", seed, "--skip", "--json");
-        Assert.Equal(Cli.Success, allCode);
-        using var json = JsonDocument.Parse(all);
-        Assert.Equal("skipped", json.RootElement.GetProperty("files")[0].GetProperty("state").GetString());
-        Assert.Equal(0, json.RootElement.GetProperty("files")[0].GetProperty("outputs").GetArrayLength());
-    }
-
-    [Fact]
-    public async Task Fon_formats_are_read_only_and_no_to_fon()
-    {
-        var (code, output, _) = await Run("formats");
-        Assert.Equal(Cli.Success, code);
-        Assert.Contains(output.Split('\n'), line => line.TrimStart().StartsWith("fon ", StringComparison.Ordinal) && line.Contains("(read only)"));
-
-        (code, output, _) = await Run("formats", "fon");
-        Assert.Equal(Cli.Success, code);
-        var targets = output.Split('\n')[1].Split(',', StringSplitOptions.TrimEntries);
-        Assert.Equal(FontFormats.Order(), targets.Order());
-
-        var (refused, _, errors) = await Run("convert", Fon("Fon-v2-fixed.fon"), "--to", "fon");
-        Assert.Equal(Cli.UsageError, refused);
-        Assert.Contains("can't write", errors);
-        Assert.Equal(["Name.fon"], Directory.EnumerateFiles(_folder).Select(Path.GetFileName));
-    }
-
     [Fact]
     public async Task Refuses_tool_presets()
     {
@@ -1670,15 +1179,13 @@ public sealed class CliTests : IDisposable
         Assert.Contains("is an interactive tool, not a conversion", errors);
     }
 
-    private static ConverterCatalog ArchiveCatalog() =>
-        new([new ControlledConverter("archive", true, [new("zip", "folder")])]);
 
     private CliHost ControlledHost(ConverterCatalog catalog)
     {
         var store = new UserDataStore(_settings);
         store.Load();
         var joins = new UnexpectedMerger();
-        return new CliHost(store, catalog, new JobQueue(catalog, joins, tiffMerger: joins, mediaJoiner: joins));
+        return new CliHost(store, catalog, new JobQueue(catalog, joins, tiffMerger: joins));
     }
 
     private async Task<(int Code, string Output, string Errors)> RunWith(ConverterCatalog catalog, params string[] args)
@@ -1928,10 +1435,10 @@ public sealed class CliTests : IDisposable
         Assert.Equal(["source", "state", "outputs"], skipped.EnumerateObject().Select(p => p.Name));
         Assert.Equal("skipped", skipped.GetProperty("state").GetString());
         Assert.Empty(Strings(skipped.GetProperty("outputs")));
-        (_, output, _) = await RunWith(new([]), "convert", source, "--to", "mp3", "--json");
+        (_, output, _) = await RunWith(new([]), "convert", source, "--to", "xlsx", "--json");
         var failed = FileResultOf(output);
         Assert.Equal(["source", "state", "outputs", "error", "errorKey"], failed.EnumerateObject().Select(p => p.Name));
-        Assert.Equal(new EnglishTexts()["error.no_route"] + " (md → mp3)", failed.GetProperty("error").GetString());
+        Assert.Equal(new EnglishTexts()["error.no_route"] + " (md → xlsx)", failed.GetProperty("error").GetString());
         Assert.Empty(Strings(failed.GetProperty("outputs")));
         // Cancellation's exact old fields and values are asserted by the event-driven cancellation test.
         await Cancelled_files_do_not_invent_failure_metadata();
@@ -1949,7 +1456,7 @@ public sealed class CliTests : IDisposable
         Assert.Equal(0, code);
         Assert.Equal(1, Result(output).GetProperty("skipped").GetInt32());
         Assert.Equal("skipped", FileResultOf(output).GetProperty("state").GetString());
-        (code, output, _) = await RunWith(catalog, "convert", source, "--to", "mp3", "--json");
+        (code, output, _) = await RunWith(catalog, "convert", source, "--to", "xlsx", "--json");
         Assert.Equal(1, code);
         Assert.Equal("failed", FileResultOf(output).GetProperty("state").GetString());
         Assert.Equal(2, (await RunWith(catalog, "convert", source + ".missing", "--to", "html")).Code);
@@ -1968,7 +1475,7 @@ public sealed class CliTests : IDisposable
         OnlyEvents(errors);
         Assert.Equal("failed", Assert.Single(Events(errors), e => e.GetProperty("event").GetString() == "file").GetProperty("state").GetString());
         Hints(FileResultOf(output), "pandoc");
-        (code, output, _) = await RunWith(catalog, "convert", Input("txt"), "--to", "mp3", "--json");
+        (code, output, _) = await RunWith(catalog, "convert", Input("txt"), "--to", "xlsx", "--json");
         Assert.Equal(1, code);
         Hints(FileResultOf(output));
     }
@@ -2011,7 +1518,7 @@ public sealed class CliTests : IDisposable
         var catalog = new ConverterCatalog([
             new ControlledConverter("built-in", true, [new("md", "html")]),
             Package("pandoc", false, new("md", "pptx"), new("md", "rtf")),
-            Package("ffmpeg", false, new("html", "mp3"), new("rtf", "wav")),
+            Package("ghostscript", false, new("html", "epub"), new("rtf", "odt")),
         ]);
         var (code, output, _) = await RunWith(catalog, "formats", "md", "--json");
         Assert.Equal(Cli.Success, code);
@@ -2022,15 +1529,15 @@ public sealed class CliTests : IDisposable
         Assert.Equal(optional.Order(), needs.Keys.Order());
         Assert.Equal(["pandoc"], needs["pptx"]);
         Assert.Equal(["pandoc"], needs["rtf"]);
-        Assert.Equal(["ffmpeg"], needs["mp3"]);
-        Assert.Equal(["ffmpeg", "pandoc"], needs["wav"].Order().ToArray());
+        Assert.Equal(["ghostscript"], needs["epub"]);
+        Assert.Equal(["ghostscript", "pandoc"], needs["odt"].Order().ToArray());
 
         (code, var text, _) = await RunWith(catalog, "formats", "md");
         Assert.Equal(Cli.Success, code);
         var line = Assert.Single(text.Split('\n'), l => l.StartsWith("With optional engines: ", StringComparison.Ordinal));
         Assert.Contains("pptx (pandoc)", line);
-        Assert.Contains("mp3 (ffmpeg)", line);
-        Assert.Contains($"wav ({string.Join(", ", needs["wav"])})", line);
+        Assert.Contains("epub (ghostscript)", line);
+        Assert.Contains($"odt ({string.Join(", ", needs["odt"])})", line);
     }
 
     [Fact]
@@ -2056,17 +1563,17 @@ public sealed class CliTests : IDisposable
     [Fact]
     public async Task Multi_step_failure_lists_all_missing_packages_once()
     {
-        var pandoc = Package("pandoc", false, new("md", "html"), new("wav", "pptx"));
-        var ffmpeg = Package("ffmpeg", false, new ConversionEdge("html", "wav"));
+        var pandoc = Package("pandoc", false, new("md", "html"), new("rtf", "pptx"));
+        var ghostscript = Package("ghostscript", false, new ConversionEdge("html", "rtf"));
         var source = Input("md");
-        var (_, output, _) = await RunWith(new([pandoc, ffmpeg]), "convert", source, "--to", "pptx", "--json");
-        Hints(FileResultOf(output), "pandoc", "ffmpeg");
-        ffmpeg.Available = true;
-        (_, output, _) = await RunWith(new([pandoc, ffmpeg]), "convert", source, "--to", "pptx", "--json");
+        var (_, output, _) = await RunWith(new([pandoc, ghostscript]), "convert", source, "--to", "pptx", "--json");
+        Hints(FileResultOf(output), "pandoc", "ghostscript");
+        ghostscript.Available = true;
+        (_, output, _) = await RunWith(new([pandoc, ghostscript]), "convert", source, "--to", "pptx", "--json");
         Hints(FileResultOf(output), "pandoc");
 
         var direct = Package("libreoffice", false, new ConversionEdge("md", "pptx", 40));
-        var catalog = new ConverterCatalog([pandoc, ffmpeg, direct]) { Priority = ["pandoc", "ffmpeg", "libreoffice"] };
+        var catalog = new ConverterCatalog([pandoc, ghostscript, direct]) { Priority = ["pandoc", "ghostscript", "libreoffice"] };
         (_, output, _) = await RunWith(catalog, "convert", source, "--to", "pptx", "--json");
         Hints(FileResultOf(output), "pandoc");
         direct.Edges = [new("md", "pptx", 1)];
@@ -2194,42 +1701,20 @@ public sealed class CliTests : IDisposable
     [Fact]
     public async Task Engine_hints_follow_the_failed_operation()
     {
-        var mp3 = Input("mp3");
-        var catalog = new ConverterCatalog([Package("ffmpeg", false, new ConversionEdge("mp3", "mp3"))]);
-        var (_, output, _) = await RunWith(catalog, "convert", mp3, "--to", "mp3", "--json");
-        Hints(FileResultOf(output), "ffmpeg");
+        var md = Input("md");
+        var catalog = new ConverterCatalog([Package("ghostscript", false, new ConversionEdge("md", "md"))]);
+        var (_, output, _) = await RunWith(catalog, "convert", md, "--to", "md", "--json");
+        Hints(FileResultOf(output), "ghostscript");
         AddPresets(new Preset { Id = "same", TargetFormat = "*" });
-        (_, output, _) = await RunWith(catalog, "convert", mp3, "--preset", "same", "--json");
-        Hints(FileResultOf(output), "ffmpeg");
-        (_, output, _) = await RunWith(catalog, "formats", "mp3", "--json");
-        Assert.DoesNotContain("mp3", Strings(Result(output).GetProperty("withEngines")));
-
-        var cases = new (string Source, Preset Preset, ConversionEdge Edge, string Package)[] {
-            ("mp4", new() { TargetFormat = "png", Media = { SaveEveryFrame = true } }, new("mp4", "png", FrameSequence: true), "ffmpeg"),
-            ("jpg", new() { TargetFormat = "mp4", Media = { ExtractMotionPhoto = true } }, new("jpg", "mp4", MotionPhoto: true), "ffmpeg"),
-            ("mp4", new() { TargetFormat = "jpg", Media = { LivePhoto = LivePhotoKind.Android } }, new("mp4", "jpg", LivePhoto: true), "ffmpeg"),
-            ("png", new() { TargetFormat = "pdf", Pdf = { Ocr = true } }, new("png", "pdf", Ocr: true), "tesseract"),
-        };
-        foreach (var (source, preset, edge, package) in cases)
-        {
-            preset.Id = "special-" + Guid.NewGuid().ToString("N");
-            AddPresets(preset);
-            var specialCatalog = new ConverterCatalog([
-                new ControlledConverter("ordinary", true, [new(edge.From, edge.To)]),
-                Package(package, false, edge),
-            ]);
-            (_, output, _) = await RunWith(specialCatalog, "convert", Input(source), "--preset", preset.Id, "--json");
-            Hints(FileResultOf(output), package);
-            (_, output, _) = await RunWith(specialCatalog, "convert", Input(source), "--to", preset.TargetFormat, "--json");
-            Assert.Equal("done", FileResultOf(output).GetProperty("state").GetString());
-            Assert.False(FileResultOf(output).TryGetProperty("needsEngines", out _));
-        }
+        (_, output, _) = await RunWith(catalog, "convert", md, "--preset", "same", "--json");
+        Hints(FileResultOf(output), "ghostscript");
+        (_, output, _) = await RunWith(catalog, "formats", "md", "--json");
+        Assert.DoesNotContain("md", Strings(Result(output).GetProperty("withEngines")));
 
         // Intermediate PDF, TIFF and slideshow PNG requests discard final-output-only flags.
         var intermediateCases = new (Preset Preset, string Target)[] {
-            (new() { TargetFormat = "pdf", Pdf = { MergeIntoSingle = true, Ocr = true } }, "pdf"),
-            (new() { TargetFormat = "tiff", Image = { MultiPageTiff = true }, Media = { SaveEveryFrame = true } }, "tiff"),
-            (new() { TargetFormat = "mp4", Media = { Slideshow = true, ExtractMotionPhoto = true } }, "png"),
+            (new() { TargetFormat = "pdf", Pdf = { MergeIntoSingle = true } }, "pdf"),
+            (new() { TargetFormat = "tiff", Image = { MultiPageTiff = true } }, "tiff"),
         };
         foreach (var (preset, target) in intermediateCases)
         {
@@ -2323,16 +1808,13 @@ public sealed class CliTests : IDisposable
             IProgress<double>? progress, CancellationToken cancellationToken) => throw new InvalidOperationException("Unexpected image join");
     }
 
-    private sealed class UnexpectedMerger : IPdfMerger, ITiffMerger, IMediaJoiner
+    private sealed class UnexpectedMerger : IPdfMerger, ITiffMerger
     {
         public Task MergeAsync(IReadOnlyList<PdfMergeInput> inputs, string outputPath, bool sourceBookmarks, PdfMergePaper? paper,
             CancellationToken cancellationToken) =>
             throw new InvalidOperationException("Unexpected PDF merge");
         public Task MergeAsync(IReadOnlyList<string> inputPaths, string outputPath, ImageOptions options, CancellationToken cancellationToken) =>
             throw new InvalidOperationException("Unexpected TIFF merge");
-        public Task JoinAsync(IReadOnlyList<string> inputPaths, string outputPath, string format, Preset preset,
-            string workDirectory, IProgress<double>? progress, CancellationToken cancellationToken) =>
-            throw new InvalidOperationException("Unexpected media join");
     }
 
     [Theory]
@@ -2347,7 +1829,7 @@ public sealed class CliTests : IDisposable
     {
         var html = Path.Combine(_folder, "table.html");
         File.WriteAllText(html, "<table><tr><th>Item</th><th>Sales</th></tr><tr><td>A</td><td>100</td></tr></table>");
-        foreach (var target in new[] { "pdf", "docx", "zip" })
+        foreach (var target in new[] { "pdf", "docx", "png" })
         {
             var rejected = await Run("convert", html, "--to", target, "--merged-cells", "keep", "--output", _folder);
             Assert.NotEqual(0, rejected.Code);
@@ -2371,46 +1853,4 @@ public sealed class CliTests : IDisposable
         }
     }
 
-    [Fact]
-    public void Dvd_video_folder_expands_to_one_video_ts_ifo_for_video_targets_and_stays_a_folder_for_iso()
-    {
-        var disc = Directory.CreateDirectory(Path.Combine(_folder, "dvd-disc")).FullName;
-        var videoTs = Directory.CreateDirectory(Path.Combine(disc, "VIDEO_TS")).FullName;
-        Directory.CreateDirectory(Path.Combine(disc, "AUDIO_TS"));
-        var vmg = Path.Combine(videoTs, "VIDEO_TS.IFO");
-        var vts = Path.Combine(videoTs, "VTS_01_0.IFO");
-        var vob = Path.Combine(videoTs, "VTS_01_1.VOB");
-        File.WriteAllBytes(vmg, [0]);
-        File.WriteAllBytes(vts, [0]);
-        File.WriteAllBytes(vob, [0]);
-
-        var missing = new List<string>();
-        Assert.Equal([vmg], Cli.ExpandInputs([videoTs], recursive: false, missing, foldersAsInputs: false));
-        Assert.Equal([vmg], Cli.ExpandInputs([disc], recursive: false, missing, foldersAsInputs: false));
-        Assert.Equal([vmg], Cli.ExpandInputs([vts, vmg, vob], recursive: false, missing, foldersAsInputs: false));
-        // Folder targets (--to iso, --to zip) keep the folder itself.
-        Assert.Equal([disc], Cli.ExpandInputs([disc], recursive: false, missing, foldersAsInputs: true));
-        Assert.Empty(missing);
-    }
-
-    [Fact]
-    public void A_dvd_in_the_drive_expands_to_its_video_ts_ifo_beside_other_files()
-    {
-        // The drive's root (#1606): what a disc carries beside VIDEO_TS doesn't stop it from being a DVD.
-        var root = Directory.CreateDirectory(Path.Combine(_folder, "drive")).FullName;
-        var videoTs = Directory.CreateDirectory(Path.Combine(root, "VIDEO_TS")).FullName;
-        var vmg = Path.Combine(videoTs, "VIDEO_TS.IFO");
-        File.WriteAllBytes(vmg, [0]);
-        File.WriteAllBytes(Path.Combine(videoTs, "VTS_01_1.VOB"), [0]);
-        File.WriteAllText(Path.Combine(root, "autorun.inf"), "[autorun]");
-        var missing = new List<string>();
-
-        // Not mounted as a disc: a folder with other files, whose files convert one by one as before.
-        Assert.DoesNotContain(vmg, Cli.ExpandInputs([root], recursive: false, missing, foldersAsInputs: false));
-
-        using var discs = DvdVideoFolders.UseDiscs(new DvdVideoFolders.Disc(root, "MY_FILM"));
-        Assert.Equal([vmg], Cli.ExpandInputs([root], recursive: false, missing, foldersAsInputs: false));
-        Assert.Equal([root], Cli.ExpandInputs([root], recursive: false, missing, foldersAsInputs: true));
-        Assert.Empty(missing);
-    }
 }

@@ -318,36 +318,37 @@ public class TrashOriginalTests
     }
 
     [Fact]
-    public async Task An_extracted_archive_goes_to_the_trash()
+    public async Task A_source_converted_to_a_folder_goes_to_the_trash()
     {
-        // Extract's result is a folder: the option promises "after converting", so the archive goes once it is out.
+        // The result is a folder: the option promises "after converting", so the source goes once it is out.
+        // (Archive extraction left Verto with the archives; a folder result is what remains of that path.)
         using var dir = new TempDir();
         using var bin = new TempDir();
-        var archive = dir.File("photos.zip");
+        var source = dir.File("report.docx");
         var trash = new FakeTrash(bin.Path);
         await using var queue = new JobQueue(
-            new ConverterCatalog([new FakeConverter("fake", new ConversionEdge("zip", "folder")) { OutputIsFolder = true }]), moveToTrash: trash.Move);
-        var job = new ConversionJob([archive], Trashing("folder"), "Extract");
+            new ConverterCatalog([new FakeConverter("fake", new ConversionEdge("docx", "folder")) { OutputIsFolder = true }]), moveToTrash: trash.Move);
+        var job = new ConversionJob([source], Trashing("folder"), "Folder");
 
         await queue.RunAsync(job);
 
         Assert.Equal(JobState.Completed, job.State);
         Assert.True(Directory.Exists(Assert.Single(job.Outputs)));
-        Assert.Equal([archive], trash.Moved);
-        Assert.False(File.Exists(archive));
-        Assert.True(File.Exists(Path.Combine(bin.Path, "photos.zip")));
+        Assert.Equal([source], trash.Moved);
+        Assert.False(File.Exists(source));
+        Assert.True(File.Exists(Path.Combine(bin.Path, "report.docx")));
     }
 
     [Fact]
-    public async Task A_video_saved_as_a_folder_of_frames_goes_to_the_trash()
+    public async Task A_source_saved_as_a_folder_goes_to_the_trash()
     {
         using var dir = new TempDir();
         using var bin = new TempDir();
-        var clip = dir.File("clip.mp4");
+        var clip = dir.File("pages.pdf");
         var trash = new FakeTrash(bin.Path);
         await using var queue = new JobQueue(
-            new ConverterCatalog([new FakeConverter("fake", new ConversionEdge("mp4", "jpg")) { OutputIsFolder = true }]), moveToTrash: trash.Move);
-        var job = new ConversionJob([clip], Trashing("jpg"), "Frames");
+            new ConverterCatalog([new FakeConverter("fake", new ConversionEdge("pdf", "jpg")) { OutputIsFolder = true }]), moveToTrash: trash.Move);
+        var job = new ConversionJob([clip], Trashing("jpg"), "Pages");
 
         await queue.RunAsync(job);
 

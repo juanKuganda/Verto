@@ -1,4 +1,4 @@
-// Parses the "filee" command line. Kept dependency-free: a handful of commands and options.
+// Parses the "verto" command line. Kept dependency-free: a handful of commands and options.
 
 using Filee.Core.Platform;
 using Filee.Core.Presets;
@@ -22,22 +22,19 @@ internal sealed record CliOptions
     /// <summary>--merged-cells: which merged cells of a document's tables stay merged in a spreadsheet.</summary>
     public Filee.Core.Presets.MergedCells? MergedCells { get; set; }
     public string? Pages { get; set; }
-    public Filee.Core.Presets.IsoFileSystem? IsoFileSystem { get; set; }
-    public string? IsoLabel { get; set; }
 
-    /// <summary>--password: of the encrypted archives to unpack (#1791); "-" reads it from the input.</summary>
-    public string? ArchivePassword { get; set; }
 
     /// <summary>--split-every: PDF → PDF in files of this many pages (#1259).</summary>
     public int? SplitEvery { get; set; }
 
-    /// <summary>--split-every with a length (10m, 90s, 1:30:00): video → video in parts of this many seconds (#1259).</summary>
+    /// <summary>--split-every with a length (10m, 90s, 1:30:00): it split videos (#1259); parsed only so it can be
+    /// refused with a message that says so, video being outside the Juanvert scope.</summary>
     public int? SplitEverySeconds { get; set; }
 
     /// <summary>--split-every as it was typed, for the message when it doesn't suit the target.</summary>
     public string? SplitEveryText { get; set; }
 
-    /// <summary>--split-parts: PDF → PDF, or video → video, in this many files of the same length (#1259).</summary>
+    /// <summary>--split-parts: PDF → PDF in this many files of the same length (#1259).</summary>
     public int? SplitParts { get; set; }
 
     /// <summary>The longest part --split-every takes: a day.</summary>
@@ -120,29 +117,12 @@ internal sealed record CliOptions
 
             switch (name.ToLowerInvariant())
             {
-                case "--iso-label":
-                    options.IsoLabel = Value();
-                    break;
-                case "--password":
-                    // Taken as it is, also when it starts with a dash ("-" reads it from the input).
-                    if (attached is not null)
-                        attachedUsed = true;
-                    options.ArchivePassword = attached ?? (i + 1 < args.Count ? args[++i] : null);
-                    if (string.IsNullOrEmpty(options.ArchivePassword))
-                        options.Error ??= "--password needs a value.";
-                    break;
                 case "--merged-cells":
                     var merged = Value()?.ToLowerInvariant();
                     if (merged == "smart") options.MergedCells = Filee.Core.Presets.MergedCells.Smart;
                     else if (merged == "keep") options.MergedCells = Filee.Core.Presets.MergedCells.Keep;
                     else if (merged == "fill") options.MergedCells = Filee.Core.Presets.MergedCells.Fill;
                     else options.Error ??= "--merged-cells must be smart, keep or fill.";
-                    break;
-                case "--iso-filesystem":
-                    var filesystem = Value()?.ToLowerInvariant();
-                    if (filesystem == "joliet") options.IsoFileSystem = Filee.Core.Presets.IsoFileSystem.Joliet;
-                    else if (filesystem == "udf201") options.IsoFileSystem = Filee.Core.Presets.IsoFileSystem.Udf201;
-                    else options.Error ??= "--iso-filesystem must be joliet or udf201.";
                     break;
                 case "-t" or "--to":
                     options.To = Value();
@@ -204,14 +184,13 @@ internal sealed record CliOptions
                     if (every is not null)
                     {
                         options.SplitEveryText = every;
-                        // A plain number is pages; a length with a unit or colons is for videos.
+                        // A plain number is pages; a length with a unit or colons was for videos and is refused later.
                         if (int.TryParse(every, out var size) && size is >= 1 and <= Filee.Core.Conversion.PageGroups.MaxSize)
                             options.SplitEvery = size;
                         else if (TryParseLength(every, out var seconds) && seconds is >= 1 and <= MaxSplitSeconds)
                             options.SplitEverySeconds = seconds;
                         else
-                            options.Error ??= $"--split-every must be a number of pages from 1 to {Filee.Core.Conversion.PageGroups.MaxSize}, "
-                                + "or a length of video such as 90s, 10m, 1h30m or 1:30:00.";
+                            options.Error ??= $"--split-every must be a number of pages from 1 to {Filee.Core.Conversion.PageGroups.MaxSize}.";
                     }
                     break;
                 case "--split-parts":
@@ -279,19 +258,19 @@ internal sealed record CliOptions
             "convert" or "watch" when (options.SplitEvery ?? options.SplitEverySeconds) is not null && options.SplitParts is not null =>
                 "Use either --split-every or --split-parts.",
             "watch" when options.Inputs.Count != 1 => "Give exactly one folder to watch.",
-            "watch" when options.Sort is not null => "--sort only works with 'filee convert'.",
+            "watch" when options.Sort is not null => "--sort only works with 'verto convert'.",
             "presets" when options.Inputs.Count > 0 && options.Inputs[0].ToLowerInvariant() != "check" =>
-                $"Unknown presets command '{options.Inputs[0]}'. Use 'filee presets' or 'filee presets check <folder>'.",
-            "presets" when options.Inputs.Count == 1 => "Give the folder of the shared preset to check, e.g. 'filee presets check presets/my-preset'.",
+                $"Unknown presets command '{options.Inputs[0]}'. Use 'verto presets' or 'verto presets check <folder>'.",
+            "presets" when options.Inputs.Count == 1 => "Give the folder of the shared preset to check, e.g. 'verto presets check presets/my-preset'.",
             "presets" when options.Inputs.Count > 2 => "Give one folder at a time.",
             "engines" when options.Inputs.Count > 0 && options.Inputs[0].ToLowerInvariant() is not ("install" or "remove" or "download") =>
-                $"Unknown engines command '{options.Inputs[0]}'. Use 'filee engines', 'filee engines install <id>', 'filee engines download <id> -o <folder>' or 'filee engines remove <id>'.",
-            "engines" when options.Inputs.Count == 1 => $"Give the engine to {options.Inputs[0].ToLowerInvariant()}, e.g. 'filee engines {options.Inputs[0].ToLowerInvariant()} pandoc'.",
+                $"Unknown engines command '{options.Inputs[0]}'. Use 'verto engines', 'verto engines install <id>', 'verto engines download <id> -o <folder>' or 'verto engines remove <id>'.",
+            "engines" when options.Inputs.Count == 1 => $"Give the engine to {options.Inputs[0].ToLowerInvariant()}, e.g. 'verto engines {options.Inputs[0].ToLowerInvariant()} rhwp'.",
             "engines" when options.Inputs.Count > 2 => "Give one engine at a time.",
             "engines" when options.From.Count > 0 && (options.Inputs.Count == 0 || options.Inputs[0].ToLowerInvariant() != "install") =>
-                "--from only works with 'filee engines install'.",
+                "--from only works with 'verto engines install'.",
             "engines" when options.Inputs.Count > 0 && options.Inputs[0].ToLowerInvariant() == "download" && options.Output is null =>
-                "Give the folder to save the files in, e.g. 'filee engines download pandoc -o Engines'.",
+                "Give the folder to save the files in, e.g. 'verto engines download rhwp -o Engines'.",
             _ => null,
         };
         return options;

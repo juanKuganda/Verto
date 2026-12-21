@@ -1,5 +1,6 @@
-// "Recognize text" (issue #288): Tesseract's OCR edges start a route only when the preset asks for them, and the
-// route goes on from the searchable PDF.
+// OCR route mechanism (issue #288), kept as data in Verto: OCR edges start a route only when asked for, and the
+// route goes on from the searchable PDF. No preset asks any more (Preset.RecognizesTextOf is always false), so a
+// job with Pdf.Ocr set converts ordinarily.
 
 using Filee.Core.Conversion;
 using Filee.Core.Presets;
@@ -52,19 +53,18 @@ public class OcrRouteTests
     }
 
     [Fact]
-    public void Text_is_recognized_in_pdfs_and_pictures_for_document_targets()
+    public void No_preset_recognizes_text_in_verto()
     {
+        // The OCR engines are gone; Pdf.Ocr stays as data (the "searchable PDF" preset), but nothing asks for it.
         var preset = new Preset { TargetFormat = "docx", Pdf = { Ocr = true } };
 
-        Assert.True(preset.RecognizesTextOf("pdf"));
-        Assert.True(preset.RecognizesTextOf("jpg"));
-        Assert.False(preset.RecognizesTextOf("docx")); // already text
-        Assert.False(new Preset { TargetFormat = "png", Pdf = { Ocr = true } }.RecognizesTextOf("pdf"));
-        Assert.False(new Preset { TargetFormat = "docx" }.RecognizesTextOf("pdf"));
+        Assert.False(preset.RecognizesTextOf("pdf"));
+        Assert.False(preset.RecognizesTextOf("jpg"));
+        Assert.False(new Preset { TargetFormat = "pdf", Pdf = { Ocr = true } }.RecognizesTextOf("pdf"));
     }
 
     [Fact]
-    public async Task A_job_with_ocr_runs_tesseract_before_the_document_writer()
+    public async Task A_job_with_ocr_set_converts_ordinarily()
     {
         using var dir = new TempDir();
         var scan = dir.File("scan.jpg");
@@ -77,39 +77,41 @@ public class OcrRouteTests
         await queue.RunAsync(job);
 
         Assert.Equal(JobState.Completed, job.State);
-        Assert.Equal([("jpg", "pdf", false)], tesseract.Steps);
-        Assert.Equal([("pdf", "docx", false)], writer.Steps);
-        Assert.Empty(magick.Steps);
+        Assert.Empty(tesseract.Steps);
+        Assert.Equal(new List<(string, string)> { ("jpg", "pdf") }, magick.Steps);
+        Assert.Equal(new List<(string, string)> { ("pdf", "docx") }, writer.Steps);
     }
 
     [Fact]
-    public async Task Pdfs_merged_into_one_are_recognized_first()
+    public async Task Pdfs_merged_into_one_are_not_recognized_first()
     {
         using var dir = new TempDir();
         var a = dir.File("a.pdf");
         var b = dir.File("b.jpg");
         var tesseract = new FakeRecorder("tesseract", OcrEdges);
+        var magick = new FakeRecorder("magick", new ConversionEdge("jpg", "pdf"));
         var merger = new FakeMerger();
-        await using var queue = new JobQueue(new ConverterCatalog([tesseract]), merger);
+        await using var queue = new JobQueue(new ConverterCatalog([tesseract, magick]), merger);
 
         var job = new ConversionJob([a, b], new Preset { TargetFormat = "pdf", Pdf = { Ocr = true, MergeIntoSingle = true } }, "Test");
         await queue.RunAsync(job);
 
         Assert.Equal(JobState.Completed, job.State);
-        Assert.Equal([("jpg", "pdf", false), ("pdf", "pdf", false)], tesseract.Steps.OrderBy(s => s.From));
+        Assert.Empty(tesseract.Steps);
     }
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Source_bookmarks_keep_original_names_after_ocr(bool normalizePaper)
+    public async Task Source_bookmarks_keep_original_names(bool normalizePaper)
     {
         using var dir = new TempDir();
         var pdf = dir.File("scan.pdf");
         var image = dir.File("photo.jpg");
         var tesseract = new FakeRecorder("tesseract", OcrEdges);
+        var magick = new FakeRecorder("magick", new ConversionEdge("jpg", "pdf"));
         var merger = new FakeMerger();
-        await using var queue = new JobQueue(new ConverterCatalog([tesseract]), merger);
+        await using var queue = new JobQueue(new ConverterCatalog([tesseract, magick]), merger);
         var job = new ConversionJob([pdf, image], new Preset
         {
             TargetFormat = "pdf",
@@ -124,16 +126,16 @@ public class OcrRouteTests
         await queue.RunAsync(job);
 
         Assert.Equal(JobState.Completed, job.State);
-        Assert.Equal([("jpg", "pdf", false), ("pdf", "pdf", false)], tesseract.Steps.OrderBy(step => step.From));
+        Assert.Empty(tesseract.Steps);
         Assert.True(merger.SourceBookmarks);
         Assert.Equal(normalizePaper ? new PdfMergePaper(PdfSheetPaper.Letter, PdfSheetOrientation.Portrait) : (PdfMergePaper?)null,
             merger.Paper);
         Assert.Equal(["scan.pdf", "photo.jpg"], merger.MergeInputs.Select(input => input.SourceName));
         Assert.Equal(["scan.pdf", "photo.pdf"], merger.MergeInputs.Select(input => Path.GetFileName(input.PdfPath)));
-        Assert.NotEqual(pdf, merger.MergeInputs[0].PdfPath);
+        // Without OCR the source PDF goes to the merger as it is; only the picture is converted, in the work folder.
+        Assert.Equal(pdf, merger.MergeInputs[0].PdfPath);
         Assert.NotEqual(image, merger.MergeInputs[1].PdfPath);
-        Assert.All(merger.MergeInputs, input =>
-            Assert.StartsWith(JobQueue.DefaultWorkRoot + Path.DirectorySeparatorChar, input.PdfPath));
+        Assert.StartsWith(JobQueue.DefaultWorkRoot + Path.DirectorySeparatorChar, merger.MergeInputs[1].PdfPath);
     }
 
     [Fact]
@@ -205,17 +207,14 @@ public class OcrRouteTests
     }
 
     [Fact]
-    public void A_version_39_library_gets_searchable_pdf_after_compress_pdf()
+    public void A_version_39_library_does_not_get_searchable_pdf_in_verto()
     {
+        // The OCR engines are gone, so the migration no longer adds the searchable PDF preset.
         var presets = BuiltInData.CreatePresets();
-        presets.RemoveAll(p => p.Id == "searchable-pdf");
+        Assert.DoesNotContain(presets, p => p.Id == "searchable-pdf");
         var profiles = BuiltInData.CreateProfiles();
 
-        Assert.True(SettingsMigrations.ApplyToLibrary(39, presets, profiles));
-
-        var ids = presets.Select(p => p.Id).ToList();
-        Assert.Equal(ids.IndexOf("compress-pdf") + 1, ids.IndexOf("searchable-pdf"));
-        Assert.True(presets.Single(p => p.Id == "searchable-pdf").Pdf.Ocr);
-        Assert.False(SettingsMigrations.ApplyToLibrary(40, presets, profiles));
+        Assert.False(SettingsMigrations.ApplyToLibrary(39, presets, profiles));
+        Assert.DoesNotContain(presets, p => p.Id == "searchable-pdf");
     }
 }

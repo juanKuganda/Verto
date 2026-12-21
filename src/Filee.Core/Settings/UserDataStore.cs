@@ -27,21 +27,26 @@ public sealed class UserDataStore
     }
 
     /// <summary>
-    /// Environment variable that moves all of Filee's per-user data (settings, logs, downloaded engines) to another
+    /// Environment variable (VERTO_DATA_DIR, or the legacy JUANVERT_DATA_DIR) that moves all of Verto's per-user data (settings, logs, downloaded engines) to another
     /// folder and gives that copy its own single instance: a development or test copy then never touches, or talks
     /// to, the Filee the user runs. A copy started with it also leaves the system integration alone.
     /// </summary>
-    public const string DirectoryVariable = "FILEE_DATA_DIR";
+    public const string DirectoryVariable = AppIdentity.DataDirectoryVariable;
 
-    /// <summary>The folder <see cref="DirectoryVariable"/> points to (full path), or null when it is not set.</summary>
-    public static string? OverrideDirectory => DirectoryFrom(Environment.GetEnvironmentVariable(DirectoryVariable));
+    /// <summary>The previous name's variable, honoured when <see cref="DirectoryVariable"/> is unset.</summary>
+    public const string LegacyDirectoryVariable = AppIdentity.LegacyDataDirectoryVariable;
+
+    /// <summary>The folder <see cref="DirectoryVariable"/> points to (full path), or the one
+    /// <see cref="LegacyDirectoryVariable"/> points to when only that is set, or null when neither is set.</summary>
+    public static string? OverrideDirectory =>
+        DirectoryFrom(Environment.GetEnvironmentVariable(DirectoryVariable))
+        ?? DirectoryFrom(Environment.GetEnvironmentVariable(LegacyDirectoryVariable));
 
     /// <summary>
-    /// Default data directory: %APPDATA%\Filee on Windows, ~/Library/Application Support/Filee on macOS, or the
+    /// Default data directory: %APPDATA%\Verto on Windows, ~/Library/Application Support/Verto on macOS, or the
     /// folder in <see cref="DirectoryVariable"/>.
     /// </summary>
-    public static string DefaultDirectory =>
-        OverrideDirectory ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Filee");
+    public static string DefaultDirectory => OverrideDirectory ?? AppIdentity.RoamingDataDirectory;
 
     internal static string? DirectoryFrom(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : Path.TrimEndingDirectorySeparator(Path.GetFullPath(value.Trim()));
@@ -75,6 +80,9 @@ public sealed class UserDataStore
         // existing user's, who keeps every field on. Only a new install gets the fields that are off by default.
         var fresh = !File.Exists(SettingsPath);
         Settings = Read(SettingsPath, FileeJsonContext.Default.AppSettings) ?? new AppSettings();
+        // Verto has no upstream updater (UpdateService.UpdatesEnabled): a settings file copied from Filee must
+        // not switch update checks back on.
+        Settings.CheckForUpdates = false;
         Settings.TurnedOffFields ??= [];
         if (fresh)
             Settings.TurnedOffFields = FormatFields.All.Where(f => f.CanTurnOff && !f.OnByDefault).Select(f => f.Id).ToList();
@@ -91,7 +99,7 @@ public sealed class UserDataStore
 
         // Persist upgrades right away so they run once, even if the user never changes a setting.
         if (schema < AppSettings.CurrentSchemaVersion && File.Exists(SettingsPath))
-            Write(SettingsPath, Settings, FileeJsonContext.Default.AppSettings);
+            WriteSettings();
         if (libraryChanged)
         {
             Write(PresetsPath, Presets, FileeJsonContext.Default.ListPreset);
@@ -99,11 +107,17 @@ public sealed class UserDataStore
         }
     }
 
+    private void WriteSettings()
+    {
+        Settings.CheckForUpdates = false;
+        Write(SettingsPath, Settings, FileeJsonContext.Default.AppSettings);
+    }
+
     public void SaveSettings()
     {
         if (PortableMode.IsEnabled)
             PortableMode.DisableIntegration(Settings);
-        Write(SettingsPath, Settings, FileeJsonContext.Default.AppSettings);
+        WriteSettings();
         SettingsChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -114,7 +128,7 @@ public sealed class UserDataStore
     public void SaveUiScale(double scale)
     {
         Settings.UiScale = scale;
-        Write(SettingsPath, Settings, FileeJsonContext.Default.AppSettings);
+        WriteSettings();
     }
 
     /// <summary>
@@ -123,13 +137,13 @@ public sealed class UserDataStore
     /// <see cref="SaveUiScale"/>: the donut reads its look each time it opens, and the theme, triggers and integration
     /// that <see cref="SettingsChanged"/> applies again haven't changed.
     /// </summary>
-    public void SaveDonutLook() => Write(SettingsPath, Settings, FileeJsonContext.Default.AppSettings);
+    public void SaveDonutLook() => WriteSettings();
 
     /// <summary>
     /// Keeps a choice that only its own window reads (the export of marked frames: PDF or PNGs), quietly as
     /// <see cref="SaveUiScale"/>: nothing else re-applies the settings for it.
     /// </summary>
-    public void SaveQuietly() => Write(SettingsPath, Settings, FileeJsonContext.Default.AppSettings);
+    public void SaveQuietly() => WriteSettings();
 
     /// <summary>The Annotate tool as saved in the library, or the built-in one when it isn't there.</summary>
     public Preset AnnotateTool() => FindPreset(BuiltInData.AnnotateId) is { IsAnnotateTool: true } saved ? saved : BuiltInData.AnnotatePresets().Single();
@@ -147,18 +161,9 @@ public sealed class UserDataStore
     public void SaveMainWindow(WindowBounds bounds)
     {
         Settings.MainWindow = bounds;
-        Write(SettingsPath, Settings, FileeJsonContext.Default.AppSettings);
+        WriteSettings();
     }
 
-    /// <summary>
-    /// Remembers where the Metadata window was (<see cref="AppSettings.MetadataWindow"/>), quietly as
-    /// <see cref="SaveUiScale"/>: nothing else depends on it.
-    /// </summary>
-    public void SaveMetadataWindow(WindowBounds bounds)
-    {
-        Settings.MetadataWindow = bounds;
-        Write(SettingsPath, Settings, FileeJsonContext.Default.AppSettings);
-    }
 
     /// <summary>
     /// Remembers whether the main window's navigation is collapsed (<see cref="AppSettings.NavCollapsed"/>), quietly as
@@ -167,7 +172,7 @@ public sealed class UserDataStore
     public void SaveNavCollapsed(bool collapsed)
     {
         Settings.NavCollapsed = collapsed;
-        Write(SettingsPath, Settings, FileeJsonContext.Default.AppSettings);
+        WriteSettings();
     }
 
     public void SaveLibrary()
@@ -366,6 +371,7 @@ public sealed class UserDataStore
         if (settings is not null)
         {
             settings.ApplyTo(Settings, settingsSchema);
+            PruneRemovedGestures();
             SaveSettings();
         }
         return new ImportResult(items, settings is not null);
@@ -394,13 +400,28 @@ public sealed class UserDataStore
             Profiles.RemoveAll(p => p.Id == profile.Id);
             Profiles.Add(profile);
         }
+        // Verto: an old Filee bundle still carries the out-of-scope built-ins; they don't come back.
+        SettingsMigrations.PruneOutOfScope(Presets, Profiles);
         SaveLibrary();
         return bundle.Presets.Count + bundle.Profiles.Count;
+    }
+
+    /// <summary>
+    /// Drops gestures of the removed kind (<see cref="TriggerKind.Click"/>) that older settings files and bundles
+    /// still carry, restoring the defaults when nothing else is left. Runs on every load, so the file on disk is
+    /// cleaned at the next save without a schema bump.
+    /// </summary>
+    private void PruneRemovedGestures()
+    {
+        Settings.Triggers.RemoveAll(g => g.Kind == TriggerKind.Click);
+        if (Settings.Triggers.Count == 0)
+            Settings.Triggers = TriggerGesture.Defaults();
     }
 
     /// <summary>Removes dangling preset references and guarantees at least one mixed-selection profile.</summary>
     private void EnsureConsistency()
     {
+        PruneRemovedGestures();
         Settings.Donut.GroupRingSize = DonutSettings.ClampGroupRingSize(Settings.Donut.GroupRingSize);
         Settings.Donut.GroupRingSpread = DonutSettings.ClampGroupRingSpread(Settings.Donut.GroupRingSpread);
         var ids = Presets.Select(p => p.Id).ToHashSet();
@@ -478,16 +499,10 @@ internal static class SettingsMigrations
 
     public static void Apply(AppSettings settings)
     {
-        // v2: engines "pandoc-hwpx" (HWPX without Hancom Office, placed before "hancom" so HWPX saving needs
-        //     no approval dialog) and "pandoc" (Markdown) were added.
-        if (settings.SchemaVersion < 2)
-        {
-            InsertBefore(settings.EnginePriority, "pandoc-hwpx", "hancom");
-            InsertBefore(settings.EnginePriority, "pandoc", "libreoffice");
-        }
-
-        // v3: the Hancom Office engine was removed (rhwp converts HWP <-> HWPX without the approval dialog of 한글)
-        //     and "pandoc-hwpx" became "hwpx-writer" (DOCX is read without Pandoc).
+        // The engine priority steps of schemas 2 to 25 added engines as they arrived; the ones Verto removed
+        // (and the downloads it no longer offers) are cleaned out below instead, so the numbering of the library
+        // steps in ApplyToLibrary does not shift. What stays: renames and removals of engines that are gone, and
+        // the built-in engines that are still registered.
         if (settings.SchemaVersion < 3)
         {
             settings.EnginePriority.Remove("hancom");
@@ -495,83 +510,39 @@ internal static class SettingsMigrations
             if (index >= 0)
                 settings.EnginePriority[index] = "hwpx-writer";
         }
-
-        // v4: built-in "markdown" engine (Markdig, no Pandoc needed); the "text" toolbar profile is added by
-        //     ApplyToLibrary.
         if (settings.SchemaVersion < 4)
             InsertBefore(settings.EnginePriority, "markdown", "hwpx-writer");
-
-        // v5: Microsoft Word automation was removed (Filee no longer uses software installed on the system) and the
-        //     built-in "spreadsheet" engine (XLSX <-> CSV) was added; profiles are split by ApplyToLibrary.
         if (settings.SchemaVersion < 5)
         {
             settings.EnginePriority.Remove("word");
             InsertBefore(settings.EnginePriority, "spreadsheet", "hwpx-writer");
         }
-
-        // v6: engines for the rest of the format catalog. Built-in ones go before Pandoc, optional downloads
-        //     before LibreOffice (the fallback that stays last).
         if (settings.SchemaVersion < 6)
         {
             InsertBefore(settings.EnginePriority, "ooxml", "hwpx-writer");
-            foreach (var id in new[] { "docx-writer", "pdf-text", "email", "vector", "icns", "font", "cad", "archive", "ebook", "ffmpeg" })
-                InsertBefore(settings.EnginePriority, id, "pandoc");
-            foreach (var id in new[] { "ghostscript", "calibre" })
-                InsertBefore(settings.EnginePriority, id, "libreoffice");
+            var after = "hwpx-writer";
+            foreach (var id in new[] { "docx-writer", "pdf-text", "vector", "icns" })
+            {
+                InsertAfter(settings.EnginePriority, id, after);
+                after = id;
+            }
         }
+        if (settings.SchemaVersion < 21 && !settings.EnginePriority.Contains("wic"))
+            settings.EnginePriority.Add("wic");
 
-        // v12: built-in "subtitle" engine (SRT, ASS, WebVTT, SAMI, LRC, TTML, ...), before FFmpeg.
-        if (settings.SchemaVersion < 12)
-            InsertBefore(settings.EnginePriority, "subtitle", "ffmpeg");
-
-        // v14: built-in "data" engine (JSON, YAML, TOML, XML, CSV, vCard), next to the e-mail engine.
-        if (settings.SchemaVersion < 14 && !settings.EnginePriority.Contains("data"))
+        // Verto: only the registered converters keep a place in the priority; a saved order for them stays,
+        // and any that are missing (an old library, a hand-edited file) join at the place a new library has them,
+        // relative to the engines already there. Joining at the end would demote pdfium, pdfsharp and rhwp behind
+        // every engine an old library already had.
+        var live = new AppSettings().EnginePriority;
+        settings.EnginePriority.RemoveAll(id => !live.Contains(id));
+        for (var i = 0; i < live.Count; i++)
         {
-            var email = settings.EnginePriority.IndexOf("email");
-            if (email >= 0)
-                settings.EnginePriority.Insert(email + 1, "data");
-            else
-                InsertBefore(settings.EnginePriority, "data", "pandoc");
+            if (settings.EnginePriority.Contains(live[i]))
+                continue;
+            var at = settings.EnginePriority.FindIndex(id => live.IndexOf(id) > i);
+            settings.EnginePriority.Insert(at < 0 ? settings.EnginePriority.Count : at, live[i]);
         }
-
-        // v15: built-in "model3d" engine (3D models: GLB, glTF, STL, OBJ, 3MF, PLY), after the CAD engine (else before
-        //      the archive engine, else before Pandoc like the other built-in engines).
-        if (settings.SchemaVersion < 15 && !settings.EnginePriority.Contains("model3d"))
-        {
-            var cad = settings.EnginePriority.IndexOf("cad");
-            if (cad >= 0)
-                settings.EnginePriority.Insert(cad + 1, "model3d");
-            else
-                InsertBefore(settings.EnginePriority, "model3d", settings.EnginePriority.Contains("archive") ? "archive" : "pandoc");
-        }
-
-        // v25: built-in "geo" engine (GeoJSON, KML, KMZ, GPX, Shapefile and CSV points), after the 3D models engine (else
-        //      before the archive engine, else before Pandoc).
-        if (settings.SchemaVersion < 25 && !settings.EnginePriority.Contains("geo"))
-        {
-            var models = settings.EnginePriority.IndexOf("model3d");
-            if (models >= 0)
-                settings.EnginePriority.Insert(models + 1, "geo");
-            else
-                InsertBefore(settings.EnginePriority, "geo", settings.EnginePriority.Contains("archive") ? "archive" : "pandoc");
-        }
-
-        // v18: built-in "pdf-slides" engine (PDF → PPTX, a picture of each page per slide), after "pdf-text".
-        if (settings.SchemaVersion < 18 && !settings.EnginePriority.Contains("pdf-slides"))
-        {
-            var text = settings.EnginePriority.IndexOf("pdf-text");
-            if (text >= 0)
-                settings.EnginePriority.Insert(text + 1, "pdf-slides");
-            else
-                InsertBefore(settings.EnginePriority, "pdf-slides", "pandoc");
-        }
-
-        // v21: built-in "wic" engine (JPEG XR through the Windows Imaging Component), after the other built-in engines:
-        //      no other engine reads JPEG XR, and higher up it would push the HWPX writer out of the ranks that win
-        //      ties. (Schema 21 may be renumbered if another change takes it first.)
-        if (settings.SchemaVersion < 21)
-            InsertBefore(settings.EnginePriority, "wic", settings.EnginePriority.Contains("ffmpeg") ? "ffmpeg" : "pandoc");
-
 
         if (settings.Triggers.Count == 0)
             settings.Triggers = TriggerGesture.Defaults();
@@ -600,8 +571,8 @@ internal static class SettingsMigrations
             changed = true;
         }
 
-        // v5: spreadsheets and presentations get their own donuts (with XLSX / CSV targets) instead of sharing the
-        //     documents donut, and the PDF donut drops targets only Word could produce (PDF → DOCX / HWPX / TXT).
+        // v5: spreadsheets get their own donut (with XLSX / CSV targets) instead of sharing the documents donut,
+        //     and the PDF donut drops targets only Word could produce (PDF → DOCX / HWPX / TXT).
         if (from < 5)
         {
             foreach (var preset in BuiltInData.SpreadsheetPresets().Where(p => presets.All(existing => existing.Id != p.Id)))
@@ -613,7 +584,7 @@ internal static class SettingsMigrations
             var office = profiles.FirstOrDefault(p => p.Id == "office");
             var insertAt = office is null ? profiles.FindIndex(p => p.IsFallback) : profiles.IndexOf(office) + 1;
             var ids = presets.Select(p => p.Id).ToHashSet();
-            foreach (var split in BuiltInData.ProfilesSchema58().Where(p => p.Id is "spreadsheets" or "presentations"))
+            foreach (var split in BuiltInData.ProfilesSchema58().Where(p => p.Id is "spreadsheets"))
             {
                 if (profiles.Any(p => p.Id == split.Id))
                     continue;
@@ -632,22 +603,16 @@ internal static class SettingsMigrations
                 changed |= pdf.PresetIds.RemoveAll(id => id is "to-docx" or "to-hwpx" or "to-txt") > 0;
         }
 
-        // v6: the rest of the format catalog (video, audio, e-books, archives, vector, CAD, fonts, more image and
-        //     office formats). Built-in donuts learn their new extensions unless another donut already has them, the
-        //     new donuts follow "text", PDF → DOCX is back on the PDF donut (built in now) and the mixed-files donut
-        //     gets "compress into one ZIP".
+        // v6: the rest of the format catalog Verto still ships (more image, vector and office formats).
+        //     Built-in donuts learn their new extensions unless another donut already has them, and PDF → DOCX is
+        //     back on the PDF donut (built in now).
         if (from < 6)
             changed |= AddCatalog(presets, profiles);
 
-        // v7: conversions that already worked through another format but were on no donut. HWP as a target (through
-        //     HWPX), PDF → Markdown / EPUB (through DOCX), Word → PNG, HWP → JPG / EPUB (through PDF / DOCX).
+        // v7: conversions that already worked through another format but were on no donut: PDF → Markdown
+        //     (through DOCX) and Word → PNG.
         if (from < 7)
         {
-            foreach (var preset in BuiltInData.HwpPresets().Where(p => presets.All(existing => existing.Id != p.Id)))
-            {
-                presets.Add(preset);
-                changed = true;
-            }
             foreach (var (profile, preset, after) in Version7Offers)
                 changed |= Offer(presets, profiles, profile, preset, after);
         }
@@ -664,61 +629,41 @@ internal static class SettingsMigrations
             }
         }
 
-        // v9: PDF → one tall image (all pages stacked), on the PDF donut after JPG (issue #50), and a HEIC preset
-        //     (written with FFmpeg), on no donut like AVIF.
+        // v9: PDF → one tall image (all pages stacked), on the PDF donut after JPG (issue #50).
         if (from < 9)
         {
-            foreach (var id in new[] { "pdf-long-image", "to-heic" })
+            foreach (var id in new[] { "pdf-long-image" })
             {
                 if (presets.Any(p => p.Id == id))
                     continue;
-                presets.Add(BuiltInData.CreatePresets().Single(p => p.Id == id));
+                presets.Add(BuiltInData.CreateAllPresets().Single(p => p.Id == id));
                 changed = true;
             }
             changed |= Offer(presets, profiles, "pdf", "pdf-long-image", "to-jpg");
         }
 
-        // v10: "Remove background" (signatures, stamps, logos → transparent PNG), on no donut like HEIC: users add it
+        // v10: "Remove background" (signatures, stamps, logos → transparent PNG), on no donut: users add it
         //      in Settings → Toolbar.
         if (from < 10 && presets.All(p => p.Id != "remove-background"))
         {
-            presets.Add(BuiltInData.CreatePresets().Single(p => p.Id == "remove-background"));
+            presets.Add(BuiltInData.CreateAllPresets().Single(p => p.Id == "remove-background"));
             changed = true;
         }
 
-        // v11: more document formats (Org, AsciiDoc, Typst, ... through Pandoc; flat OpenDocument, templates,
-        //      ClarisWorks, ... through LibreOffice; KEPUB built in). Built-in donuts learn the new extensions unless
-        //      another donut already has them, and the e-books donut gets KEPUB after MOBI.
+        // v11: more document formats. Built-in donuts learn the new extensions unless another donut already has them.
         if (from < 11)
-        {
-            if (presets.All(p => p.Id != "to-kepub"))
-            {
-                presets.Add(BuiltInData.CreatePresets().Single(p => p.Id == "to-kepub"));
-                changed = true;
-                changed |= Offer(presets, profiles, "ebooks", "to-kepub", "to-mobi");
-            }
             changed |= LearnExtensions(profiles, out _);
-        }
 
-        // v12: HEVC / AV1 video, ALAC and the new audio formats (WavPack, TTA, APE, DSD, ...), and a subtitles donut
-        //      after the audio donut. The video donut offers "MP4 HEVC" and "Extract subtitles".
-        if (from < 12)
-            changed |= AddCodecsAndSubtitles(presets, profiles);
+        // v12: removed in Verto; the step is empty so the schema numbering does not shift.
 
         // v13: more image formats (APNG, MNG, QOI, DDS, DICOM, OpenEXR, …, Fujifilm's .hif): the images donut learns
         //      their extensions unless another donut already has them.
         if (from < 13)
             changed |= LearnExtensions(profiles, out _);
 
-        // v14: structured data (JSON, YAML, TOML, XML, vCard) gets its own donut after "fonts", Outlook MSG joins
-        //      the documents donut next to EML, and the spreadsheets donut gets JSON after CSV.
-        if (from < 14)
-            changed |= AddData(presets, profiles);
+        // v14: removed in Verto; the step is empty so the schema numbering does not shift.
 
-        // v15: 3D models (GLB, glTF, STL, OBJ, 3MF, PLY) get presets and their own donut after "data" (else after
-        //      "fonts", else before the mixed-files one), with the extensions no donut of the user takes yet.
-        if (from < 15)
-            changed |= AddModels(presets, profiles);
+        // v15: removed in Verto; the step is empty so the schema numbering does not shift.
 
         // v16: raster → SVG tracing ("Trace to SVG" in colour, "Line art to SVG" in black), on the images donut after
         //      PDF.
@@ -765,28 +710,8 @@ internal static class SettingsMigrations
             }
         }
 
-        // v18: PDF → PPTX ("PPTX (slides)", a picture of each page per slide), on the PDF donut after DOCX. The default
-        //      PDF donut is full: one the user never changed takes it in place of TIFF, as a new library has it; a donut
-        //      the user changed gets it when it has room.
-        if (from < 18)
-            changed |= AddPdfSlides(presets, profiles);
-        // v19: "Extract frames" (every frame of a video as PNG or JPG pictures in a folder), on no donut, after "PPTX
-        //      (slides)" or "Split PDF" as in a new library: a long video gives thousands of files, so users add them in
-        //      Settings → Toolbar.
-        if (from < 19)
-        {
-            var at = presets.FindIndex(p => p.Id == "pdf-slides");
-            if (at < 0)
-                at = presets.FindIndex(p => p.Id == "pdf-split");
-            at = at < 0 ? presets.Count : at + 1;
-            foreach (var preset in BuiltInData.FramePresets())
-            {
-                if (presets.Any(p => p.Id == preset.Id))
-                    continue;
-                presets.Insert(Math.Min(at++, presets.Count), preset);
-                changed = true;
-            }
-        }
+        // v18: removed in Verto; the step is empty so the schema numbering does not shift.
+        // v19: removed in Verto; the step is empty so the schema numbering does not shift.
         // v20: "Compress PDF" (PDF → a smaller PDF), after "Split PDF" as in a new library, on no donut: the PDF donut
         //      is full. Present already but saved since by a Filee before 20 (back and forth between versions): that
         //      one dropped the compression level and left a preset that copies the pages, so the level is put back.
@@ -812,10 +737,7 @@ internal static class SettingsMigrations
         //      another donut already has them.
         if (from < 21)
             changed |= LearnExtensions(profiles, out _, ["jxr", "wdp", "hdp"]);
-        // v22: FBX models (read only) open from the 3D donut: it learns ".fbx" unless a donut of the user already
-        //      takes it. Other extensions the user removed from a built-in donut stay removed.
-        if (from < 22)
-            changed |= LearnExtensions(profiles, out _, ["fbx"]);
+        // v22: removed in Verto; the step is empty so the schema numbering does not shift.
         // v23: MHTML web archives (.mhtml, .mht; read only) open from the text donut next to HTML, unless a donut of
         //      the user already takes them.
         if (from < 23)
@@ -824,17 +746,14 @@ internal static class SettingsMigrations
         //      of the user already takes them.
         if (from < 24)
             changed |= LearnExtensions(profiles, out _, ["potm"]);
-        // v25: geospatial vector data (Shapefile, GeoJSON, KML, KMZ, GPX) gets presets and its own donut after "models"
-        //      (else after "data", else after "fonts"), with the extensions no donut of the user takes yet.
-        if (from < 25)
-            changed |= AddGeo(presets, profiles);
+        // v25: removed in Verto; the step is empty so the schema numbering does not shift.
         // v26: interactive "Crop" tool, after "Remove background" as in a new library, on no donut: users add it in
         //      Settings → Toolbar. Present already but saved since by a Filee before 26: that one read the unknown
         //      kind as a Group, dropped the target format and left an empty group. Kind and target format are put back,
         //      the user's own changes (name, file name pattern) stay.
         if (from < 26)
         {
-            if (BuiltInData.CreatePresets().FirstOrDefault(p => p.Id == "tool-crop") is { } crop)
+            if (BuiltInData.CreateAllPresets().FirstOrDefault(p => p.Id == "tool-crop") is { } crop)
             {
                 if (presets.FirstOrDefault(p => p.Id == "tool-crop") is not { } existing)
                 {
@@ -855,33 +774,12 @@ internal static class SettingsMigrations
         //      donut of the user already takes them.
         if (from < 27)
             changed |= LearnExtensions(profiles, out _, ["ofd"]);
-        // v28: "One ZIP" on the archives donut after "Extract", to pack several archives into one. A donut
-        //      the user filled up, or a library without the preset, stays as it is.
-        if (from < 28)
-            changed |= Offer(presets, profiles, "archives", "zip-all", "extract");
-        // v29: "Extract live video" (the video of a Live / Motion Photo as MP4), after "Extract frames" as in a new
-        //      library, on no donut: the images donut is full. Present already but saved since by a Filee before 29:
-        //      that one dropped the option and left a plain MP4 preset, so it is put back. The images donut learns
-        //      ".livp" (iPhone Live Photos downloaded from iCloud) unless a donut of the user already takes it.
+        // v28: removed in Verto; the step is empty so the schema numbering does not shift.
+        // v29: the images donut learns ".livp" (iPhone Live Photos downloaded from iCloud) unless a donut of the
+        //      user already takes it.
         if (from < 29)
-        {
-            foreach (var motion in BuiltInData.MotionPhotoPresets())
-            {
-                if (presets.FirstOrDefault(p => p.Id == motion.Id) is { } existing)
-                {
-                    if (!existing.Media.ExtractMotionPhoto && existing.TargetFormat == motion.TargetFormat)
-                    {
-                        existing.Media.ExtractMotionPhoto = true;
-                        changed = true;
-                    }
-                    continue;
-                }
-                var at = presets.FindIndex(p => p.Id == "extract-frames-jpg");
-                presets.Insert(at < 0 ? presets.Count : at + 1, motion);
-                changed = true;
-            }
             changed |= LearnExtensions(profiles, out _, ["livp"]);
-        }
+
         // v30: every donut gets a back face, which Tab (or the mouse wheel) flips the open donut to. A built-in donut
         //      whose front as read is still exactly the new default front gets the new default back face (except
         //      presentations, CAD, mixed and text, see AddBackFaces), any other built-in donut the schema 58 one (both
@@ -891,46 +789,13 @@ internal static class SettingsMigrations
         //      saved empty and stays so.
         if (from < 30 || profiles.Any(p => p.BackPresetIds is null))
             changed |= AddBackFaces(presets, profiles, storedFronts);
-        // v31: "Live Photo (iPhone)" and "Motion Photo (Android)" (a clip of a video as a moving photo), after "Extract
-        //      Live Photo video" as in a new library, and on the back of the video donut after "Extract frames" when it
-        //      has room and the user hasn't put them elsewhere on it. Present already but saved since by a Filee before
-        //      31: that one dropped the option and left a plain JPG preset, so it is put back.
-        if (from < 31)
-        {
-            if (profiles.FirstOrDefault(p => p.Id == "video") is { BackPresetIds: { } back })
-            {
-                var missing = BuiltInData.LivePhotoPresets().Select(p => p.Id).Where(id => !back.Contains(id)).ToList();
-                if (missing.Count > 0 && back.Count + missing.Count <= ToolbarProfile.MaxSlices)
-                {
-                    var after = back.IndexOf("extract-frames-jpg");
-                    back.InsertRange(after < 0 ? back.Count(id => id != "zip-all") : after + 1, missing);
-                    changed = true;
-                }
-            }
-            foreach (var live in BuiltInData.LivePhotoPresets())
-            {
-                if (presets.FirstOrDefault(p => p.Id == live.Id) is { } existing)
-                {
-                    if (existing.Media.LivePhoto == LivePhotoKind.None && existing.TargetFormat == live.TargetFormat)
-                    {
-                        existing.Media.LivePhoto = live.Media.LivePhoto;
-                        changed = true;
-                    }
-                    continue;
-                }
-                var at = presets.FindLastIndex(p => p.Id is "extract-motion" or "live-photo-iphone" or "extract-frames-jpg");
-                presets.Insert(at < 0 ? presets.Count : at + 1, live);
-                changed = true;
-            }
-        }
-        // v32: logs and script source, Video CD DAT and Workbench archives learn their donuts; custom claims stay put.
+        // v31: removed in Verto; the step is empty so the schema numbering does not shift.
+        // v32: logs and script source learn their donuts; custom claims stay put.
         if (from < 32)
-            changed |= LearnExtensions(profiles, out _, ["log", "py", "pac", "bat", "command", "dat", "wbpz"]);
-        // v33: HAR network logs and raw H.265 / H.264 camera streams learn their donuts (custom claims stay put), and
-        //      "Trim transparent borders" comes in after "Remove background".
+            changed |= LearnExtensions(profiles, out _, ["log", "py", "pac", "bat", "command"]);
+        // v33: "Trim transparent borders" comes in after "Remove background".
         if (from < 33)
         {
-            changed |= LearnExtensions(profiles, out _, ["har", "h265", "265", "hevc", "h264", "264"]);
             // "Trim transparent borders" after "Remove background", in the library and on the images donut's back face
             // when it has room and the user hasn't put it there.
             if (BuiltInData.TrimPresets().Single() is var trim && presets.All(p => p.Id != trim.Id))
@@ -951,35 +816,17 @@ internal static class SettingsMigrations
         // v34: Lua scripts and CSS style sheets learn the text donut; custom claims stay put.
         if (from < 34)
             changed |= LearnExtensions(profiles, out _, ["lua", "css"]);
-        // v35: HP-GL plot files learn their donut; custom claims stay put.
-        if (from < 35)
-            changed |= LearnExtensions(profiles, out _, ["plt", "hpgl", "hpg", "hgl"]);
-        // v36: iCalendar (.ics, .ical) on the data donut, and "iCalendar" (CSV → ICS) after "vCard" on the back of the
-        //      spreadsheets donut when it has room; custom claims stay put.
-        if (from < 36)
-        {
-            changed |= LearnExtensions(profiles, out _, ["ics", "ical"]);
-            changed |= AddCalendarPreset(presets, profiles);
-        }
-        // v37: everyday tools (compress image / video / audio, video from images, extract audio, merge videos / audio,
-        //      remove metadata), after "Motion Photo (Android)" as in a new library, and on the back faces of the
-        //      built-in donuts before "One ZIP" where they have room and the user hasn't put them there already.
-        //      "Extract audio" replaces the plain M4A slice on the video donut's back.
+        // v35: removed in Verto; the step is empty so the schema numbering does not shift.
+        // v36: removed in Verto; the step is empty so the schema numbering does not shift.
+        // v37: everyday tools (compress image, remove metadata), and on the back faces of the built-in donuts
+        //      before "One ZIP" where they have room and the user hasn't put them there already.
         if (from < 37)
             changed |= AddMediaTools(presets, profiles);
-        // v38: Tajima embroidery designs (.dst) learn the vector donut; custom claims stay put.
-        if (from < 38)
-            changed |= LearnExtensions(profiles, out _, ["dst"]);
+        // v38: removed in Verto; the step is empty so the schema numbering does not shift.
         // v39: PowerShell scripts (.ps1) learn the text donut; custom claims stay put.
         if (from < 39)
             changed |= LearnExtensions(profiles, out _, ["ps1"]);
-        // v40: "Searchable PDF" (text recognition), after "Compress PDF" as in a new library, on no donut.
-        if (from < 40 && !presets.Any(p => p.Id == "searchable-pdf"))
-        {
-            var at = presets.FindIndex(p => p.Id == "compress-pdf");
-            presets.Insert(at < 0 ? presets.Count : at + 1, BuiltInData.OcrPresets().Single());
-            changed = true;
-        }
+        // v40: removed in Verto; the step is empty so the schema numbering does not shift.
         // v41: PNG/JPEG download aliases learn the images donut; custom claims stay put.
         if (from < 41)
             changed |= LearnExtensions(profiles, out _, ["png_large", "jpg_large"]);
@@ -991,7 +838,7 @@ internal static class SettingsMigrations
             if (presets.All(p => p.Id != id))
             {
                 var at = presets.FindIndex(p => p.Id == "tool-crop");
-                presets.Insert(at < 0 ? presets.Count : at + 1, BuiltInData.CreatePresets().Single(p => p.Id == id));
+                presets.Insert(at < 0 ? presets.Count : at + 1, BuiltInData.CreateAllPresets().Single(p => p.Id == id));
                 changed = true;
             }
             if (profiles.FirstOrDefault(p => p.Id == "spreadsheets") is { BackPresetIds: { } back } spreadsheets
@@ -1005,22 +852,14 @@ internal static class SettingsMigrations
         //      renumbered if another change takes it first.)
         if (from < 43)
             changed |= LearnExtensions(profiles, out _, ["fits", "fts"]);
-        // v44: CRI USM game videos (.usm) learn the video donut; custom claims stay put.
-        if (from < 44)
-            changed |= LearnExtensions(profiles, out _, ["usm"]);
-        // v45: "Cut a clip" (a part of a video as a file of its own), after "Motion Photo (Android)" as in a new library,
-        //      and first on the back of the video donut in place of FLAC (which stays in the library), when the user
-        //      hasn't put it elsewhere on the donut and the face has room.
-        //      Present already but saved since by a Filee before 45: that one dropped the tool's name, which made it a
-        //      crop, so it is put back. The user's own changes (name, file name pattern) stay.
-        if (from < 45)
-            changed |= AddClipTool(presets, profiles);
+        // v44: removed in Verto; the step is empty so the schema numbering does not shift.
+        // v45: removed in Verto; the step is empty so the schema numbering does not shift.
         // v46: one "Edit" slice on the back of the PDF donut fans out the common lossless page tools. Existing
         //      customised backs keep their layout; the group is offered at the start when there is room.
         if (from < 46)
         {
             var ids = new[] { "tool-pdf-crop", "tool-pdf-pages", "tool-pdf-add", "pdf-rotate-left", "pdf-rotate-right", "pdf-edit" };
-            var defaults = BuiltInData.CreatePresets();
+            var defaults = BuiltInData.CreateAllPresets();
             foreach (var id in ids.Where(id => presets.All(p => p.Id != id)))
             {
                 var item = defaults.Single(p => p.Id == id);
@@ -1037,19 +876,13 @@ internal static class SettingsMigrations
                 changed = true;
             }
         }
-        // v47: .fit learns the geospatial donut and .fon the fonts donut; custom claims stay put.
-        if (from < 47)
-            changed |= LearnExtensions(profiles, out _, ["fit", "fon"]);
-        // v48: fragmented MP4 pieces (.m4s) learn the video donut; custom claims stay put.
-        if (from < 48)
-            changed |= LearnExtensions(profiles, out _, ["m4s"]);
+        // v47: removed in Verto; the step is empty so the schema numbering does not shift.
+        // v48: removed in Verto; the step is empty so the schema numbering does not shift.
         // v49: SQL (#607, which came without a migration), AutoHotkey, INI, RouterOS exports and .cmd batch scripts learn
         //      the text donut; custom claims stay put.
         if (from < 49)
             changed |= LearnExtensions(profiles, out _, ["sql", "ahk", "ini", "rsc", "cmd"]);
-        // v50: Dahua DVR recordings (.dav) learn the video donut; custom claims stay put.
-        if (from < 50)
-            changed |= LearnExtensions(profiles, out _, ["dav"]);
+        // v50: removed in Verto; the step is empty so the schema numbering does not shift.
         // v51: "Edit pictures" (size, format, turn and colour chosen each time, #584), after "Crop" as in a new library,
         //      and on the front of the images donut after "Half size" when that is there, the user hasn't put the tool
         //      elsewhere on the donut and the face has room.
@@ -1065,34 +898,21 @@ internal static class SettingsMigrations
         //      a crop, so it is put back. 2.1 keeps the name (the slice is greyed out there, as a tool it doesn't know).
         if (from < 52)
             changed |= AddHideTool(presets, profiles);
-        // v53: "Merge images" (#645), after "Merge audio" as in a new library, and on the back of the images donut before
+        // v53: "Merge images" (#645), as in a new library, and on the back of the images donut before
         //      "Merge PDF" when the user hasn't put it on either face: in a free slot, or in place of "GIF" (which stays in
         //      the library) on a full face. Present already but saved since by a Filee before 53: that one dropped the option and left a
         //      plain "same format" preset, so it is put back.
         if (from < 53)
             changed |= AddMergeImages(presets, profiles);
-        // v54: the first part of split archives and files (.001, .7z.001, .zip.001, .tar.001, #653) learns the archive
-        //      donut; custom claims stay put.
-        if (from < 54)
-            changed |= LearnExtensions(profiles, out _, ["001", "7z.001", "zip.001", "tar.001"]);
-        // v55: Apple Voice Memos recordings (.qta, #646) learn the audio donut; custom claims stay put.
-        if (from < 55)
-            changed |= LearnExtensions(profiles, out _, ["qta"]);
-        // v56: Bink videos (.bik, #751) learn the video donut; custom claims stay put.
-        if (from < 56)
-            changed |= LearnExtensions(profiles, out _, ["bik"]);
-        // v57: "Caption" preset (Whisper AI) outputs SRT directly; added to Video and Audio donut profiles
-        if (from < 57)
-            changed |= AddCaptionPreset(presets, profiles);
+        // v54: removed in Verto; the step is empty so the schema numbering does not shift.
+        // v55: removed in Verto; the step is empty so the schema numbering does not shift.
+        // v56: removed in Verto; the step is empty so the schema numbering does not shift.
+        // v57: removed in Verto; the step is empty so the schema numbering does not shift.
         // v58: C, C++ and C# source files (#864, #828) learn the text donut; custom claims stay put. (Schema 58 may be
         //      renumbered if another change takes it first.)
         if (from < 58)
             changed |= LearnExtensions(profiles, out _, ["c", "h", "cpp", "cc", "cxx", "hpp", "hh", "hxx", "cs"]);
-        // v59: "Crop video" (#830): its group and presets join the library after "Cut a clip". No donut gets a slot (#806:
-        //      new defaults are for new installs); the user places it from the palette. (Schema 59 may be renumbered if
-        //      another change takes it first.)
-        if (from < 59)
-            changed |= AddCropVideo(presets);
+        // v59: removed in Verto; the step is empty so the schema numbering does not shift.
         // v60: the "Annotate" tool, in the palette only, after "Pixelate / blur" as in a new library (at the end
         //      without it).
         if (from < 60 && presets.All(p => p.Id != BuiltInData.AnnotateId))
@@ -1105,13 +925,7 @@ internal static class SettingsMigrations
         //      claims stay put.
         if (from < 61)
             changed |= LearnExtensions(profiles, out _, ["dart", "hql", "kra"]);
-        // v62: Minecraft packs and Modrinth modpacks (#824, #898): their presets join the library after "TAR" (no donut gets
-        //      a slot, #806), and the archives donut learns their extensions; custom claims stay put.
-        if (from < 62)
-        {
-            changed |= AddGamePacks(presets);
-            changed |= LearnExtensions(profiles, out _, ["mcpack", "mcaddon", "mcworld", "mctemplate", "mrpack"]);
-        }
+        // v62: removed in Verto; the step is empty so the schema numbering does not shift.
         // v63: "Pages per sheet" (#737): its group and presets join the library after the PDF "Edit" group (no donut gets
         //      a slot, #806). (Schema 63 may be renumbered if another change takes it first.)
         if (from < 63)
@@ -1132,110 +946,40 @@ internal static class SettingsMigrations
         //      if another change takes it first.)
         if (from < 66)
             changed |= LearnExtensions(profiles, out _, ["kra~"]);
-        // v67: FLIC animations (.flc, .fli, #940) learn the video donut; custom claims stay put. (Schema 67 may be
-        //      renumbered if another change takes it first.)
-        if (from < 67)
-            changed |= LearnExtensions(profiles, out _, ["flc", "fli"]);
+        // v67: removed in Verto; the step is empty so the schema numbering does not shift.
         // v68: signed files (.p7m, #1010) learn the documents donut; custom claims stay put. (Schema 68 may be
         //      renumbered if another change takes it first.)
         if (from < 68)
             changed |= LearnExtensions(profiles, out _, ["p7m"]);
-        // v69: the Translate preset (#1160), which no step brought to libraries saved before it existed, after the
-        //      built-in preset before it as in a new library; no donut gets a slot (#806). (Schema 69 may be renumbered
-        //      if another change takes it first.)
-        if (from < 69 && presets.All(p => p.Id != "translate"))
-            changed |= AddTranslatePreset(presets);
+        // v69: removed in Verto; the step is empty so the schema numbering does not shift.
         // v70: JPEG .jif files (#1184) learn the images donut without taking custom claims.
         if (from < 70)
             changed |= LearnExtensions(profiles, out _, ["jif"]);
         // v71: Java source files (#1176) learn the text donut; custom claims stay put.
         if (from < 71)
             changed |= LearnExtensions(profiles, out _, ["java"]);
-        // v72: the "Metadata" tool, in the palette only, after "Add background" as in a new library (at the end
-        //      without it). (Schema 72 may be renumbered if another change takes it first.)
-        if (from < 72 && presets.All(p => p.Id != BuiltInData.MetadataId))
-        {
-            var background = presets.FindIndex(p => p.Id == BuiltInData.BackgroundId);
-            presets.InsertRange(background < 0 ? presets.Count : background + 1, BuiltInData.MetadataPresets());
-            changed = true;
-        }
-        // v73: the "Upscale" tool, in the palette only, after "Metadata" (or "Add background") as in a new library (at
-        //      the end without either, #806).
-        if (from < 73 && presets.All(p => p.Id != BuiltInData.UpscaleId))
-        {
-            var after = presets.FindIndex(p => p.Id == BuiltInData.MetadataId);
-            if (after < 0)
-                after = presets.FindIndex(p => p.Id == BuiltInData.BackgroundId);
-            presets.InsertRange(after < 0 ? presets.Count : after + 1, BuiltInData.UpscalePresets());
-            changed = true;
-        }
-        // v74: folder inputs have their own small ISO donut; existing archive donuts remain untouched. (Schema 74 may
-        //      be renumbered if another change takes it first.)
-        if (from < 74)
-        {
-            var hadIsoPreset = presets.Any(p => p.Id == "to-iso");
-            if (presets.All(p => p.Id != "to-iso"))
-            {
-                var at = presets.FindIndex(p => p.Id == "zip-all");
-                presets.Insert(at >= 0 ? at : presets.Count, BuiltInData.CreatePresets().Single(p => p.Id == "to-iso"));
-                changed = true;
-            }
-            // A library already containing our ISO preset may have deliberately removed its Folders donut.
-            if (!hadIsoPreset && profiles.All(p => p.Id != "folders"))
-            {
-                var at = profiles.FindIndex(p => p.Id == "archives");
-                if (at >= 0) at++;
-                else { at = profiles.FindIndex(p => p.IsFallback); if (at < 0) at = profiles.Count; }
-                profiles.Insert(at, BuiltInData.CreateProfiles().Single(p => p.Id == "folders"));
-                changed = true;
-            }
-        }
-        // v75: property lists (#1256) learn the data donut; custom claims stay put.
-        if (from < 75)
-            changed |= LearnExtensions(profiles, out _, ["plist"]);
-        // v76: QuickTime movies saved as .quicktime (#1283) learn the video donut and Insta360 .insp photos (#711) the
-        //      images donut; custom claims stay put.
+        // v72: removed in Verto; the step is empty so the schema numbering does not shift.
+        // v73: the "Upscale" tool joined the palette here; removed in Verto, so the step is empty and the
+        //      schema numbering after it does not shift.
+        // v74: removed in Verto; the step is empty so the schema numbering does not shift.
+        // v75: removed in Verto; the step is empty so the schema numbering does not shift.
+        // v76: Insta360 .insp photos (#711) learn the images donut; custom claims stay put.
         if (from < 76)
-            changed |= LearnExtensions(profiles, out _, ["quicktime", "insp"]);
-        // v77: OpenStreetMap XML (.osm, #713) learns the geospatial donut; custom claims stay put.
-        if (from < 77)
-            changed |= LearnExtensions(profiles, out _, ["osm"]);
+            changed |= LearnExtensions(profiles, out _, ["insp"]);
+        // v77: removed in Verto; the step is empty so the schema numbering does not shift.
         // v78: Windows programs and libraries (.exe, .dll, #1188), read as their icon, learn the images donut; custom
         //      claims stay put.
         if (from < 78)
             changed |= LearnExtensions(profiles, out _, ["exe", "dll"]);
-        // v79: iPhone ringtones (#1291): M4R files learn the audio donut (custom claims stay put), and the "iPhone
-        //      ringtone" preset comes to libraries saved before it existed, after the built-in preset before it as in a
-        //      new library; no donut gets a slot (#806).
-        if (from < 79)
-        {
-            changed |= LearnExtensions(profiles, out _, ["m4r"]);
-            if (presets.All(p => p.Id != BuiltInData.RingtoneId))
-                changed |= AddLikeNewLibrary(presets, BuiltInData.RingtoneId);
-        }
+        // v79: removed in Verto; the step is empty so the schema numbering does not shift.
         // v80: the "PDF/A" preset (#1367) comes to libraries saved before it existed, after the built-in preset before it
         //      as in a new library; no donut gets a slot. (Schema 80 may be renumbered if another change takes it first.)
         if (from < 80 && presets.All(p => p.Id != BuiltInData.PdfAId))
             changed |= AddLikeNewLibrary(presets, BuiltInData.PdfAId);
-        // v81: tracker modules (.xm, .it, .s3m, #1376) learn the audio donut; custom claims stay put. (Schema 81 may be
-        //      renumbered if another change takes it first.)
-        if (from < 81)
-            changed |= LearnExtensions(profiles, out _, ["xm", "it", "s3m"]);
-        // v82: Adobe extension packages (.zxp, #1382) learn the archives donut; custom claims stay put. (Schema 82 may be
-        //      renumbered if another change takes it first.)
-        if (from < 82)
-            changed |= LearnExtensions(profiles, out _, ["zxp"]);
-        // v83: MP4 videos saved as .mpg4 (#1397) learn the video donut; custom claims stay put. (Schema 83 may be
-        //      renumbered if another change takes it first.)
-        if (from < 83)
-            changed |= LearnExtensions(profiles, out _, ["mpg4"]);
-        // v84: restore folder compression (#1345) on the unchanged ISO-only default, preserving custom layouts.
-        if (from < 84 && profiles.FirstOrDefault(p => p.Id == "folders") is { } folders
-            && folders.PresetIds.SequenceEqual(new[] { "to-iso" }) && (folders.BackPresetIds?.Count ?? 0) == 0)
-        {
-            foreach (var id in new[] { "to-zip", "zip-all" })
-                if (presets.Any(p => p.Id == id)) { folders.PresetIds.Add(id); changed = true; }
-        }
+        // v81: removed in Verto; the step is empty so the schema numbering does not shift.
+        // v82: removed in Verto; the step is empty so the schema numbering does not shift.
+        // v83: removed in Verto; the step is empty so the schema numbering does not shift.
+        // v84: removed in Verto; the step is empty so the schema numbering does not shift.
         // v85: Windows animated cursors (.ani, #1365) learn the images donut; custom claims stay put.
         if (from < 85)
             changed |= LearnExtensions(profiles, out _, ["ani"]);
@@ -1246,58 +990,24 @@ internal static class SettingsMigrations
         //      be renumbered if another change takes it first.)
         if (from < 87)
             changed |= LearnExtensions(profiles, out _, ["ino", "pde"]);
-        // v88: NuGet packages (.nupkg, .snupkg, #1465), split-APK containers (.apks, .xapk, .apkm) and Android App
-        //      Bundles (.aab, #1464) learn the archives donut; custom claims stay put. (Schema 88 may be renumbered if
-        //      another change takes it first.)
-        if (from < 88)
-            changed |= LearnExtensions(profiles, out _, ["nupkg", "snupkg", "apks", "xapk", "apkm", "aab"]);
-        // v89: KuGou lyrics (.krc, #1296) learn the subtitles donut; custom claims stay put. (Schema 89 may be renumbered
-        //      if another change takes it first.)
-        if (from < 89)
-            changed |= LearnExtensions(profiles, out _, ["krc"]);
-        // v90: Wisenet WAVE / Nx Witness exports (.nov) learn the video donut; custom claims stay put.
-        if (from < 90)
-            changed |= LearnExtensions(profiles, out _, ["nov"]);
-        // v91: Gerber PCB layers learn the CAD donut; custom claims stay put.
-        if (from < 91)
-            changed |= LearnExtensions(profiles, out _, ["gbr", "ger", "gtl", "gbl", "gto", "gbo", "gts", "gbs", "gtp", "gbp", "gko", "gm1"]);
-        // v92: Obsidian's boards (.canvas, JSON Canvas) learn the vector donut; custom claims stay put.
-        if (from < 92)
-            changed |= LearnExtensions(profiles, out _, ["canvas"]);
-        // v93: G-code toolpaths (.gcode, .gco, .ngc) learn the CAD donut; custom claims stay put.
-        if (from < 93)
-            changed |= LearnExtensions(profiles, out _, ["gcode", "gco", "ngc"]);
+        // v88: removed in Verto; the step is empty so the schema numbering does not shift.
+        // v89: removed in Verto; the step is empty so the schema numbering does not shift.
+        // v90: removed in Verto; the step is empty so the schema numbering does not shift.
+        // v91: removed in Verto; the step is empty so the schema numbering does not shift.
+        // v92: removed in Verto; the step is empty so the schema numbering does not shift.
+        // v93: removed in Verto; the step is empty so the schema numbering does not shift.
         // v94: Valve textures (.vtf) learn the images donut; custom claims stay put.
         if (from < 94)
             changed |= LearnExtensions(profiles, out _, ["vtf"]);
-        // v95: Windows app packages and bundles learn the archives donut, without taking custom claims (#1521).
-        if (from < 95)
-            changed |= LearnExtensions(profiles, out _, ["msix", "appx", "msixbundle", "appxbundle"]);
-        // v96: Source engine files: Garry's Mod addons (.gma), Valve paks (.vpk) and maps (.bsp, for the files packed into
-        //      them) learn the archives donut; custom claims stay put.
-        if (from < 96)
-            changed |= LearnExtensions(profiles, out _, ["gma", "vpk", "bsp"]);
-        // v97: "GMA" (packing a folder into a Garry's Mod addon) joins the game packs in the palette, not a donut; the
-        //      game packs the user removed stay removed.
-        if (from < 97)
-            changed |= AddGma(presets);
-        // v98: "VTF" (any picture to a Valve texture) joins the palette after HEIC, not a donut.
-        if (from < 98 && presets.All(p => p.Id != BuiltInData.VtfId))
-            changed |= AddLikeNewLibrary(presets, BuiltInData.VtfId);
+        // v95: removed in Verto; the step is empty so the schema numbering does not shift.
+        // v96: removed in Verto; the step is empty so the schema numbering does not shift.
+        // v97: removed in Verto; the step is empty so the schema numbering does not shift.
+        // v98: removed in Verto; the step is empty so the schema numbering does not shift.
         // v99: CrossOver logs (.cxlog, #1383) learn the text donut; custom claims stay put.
         if (from < 99)
             changed |= LearnExtensions(profiles, out _, ["cxlog"]);
-        // v100: Source engine models (.mdl) and studiomdl data (.smd) learn the 3D models donut and "SMD" joins the 3D
-        //       models in the palette after glTF; custom claims stay put.
-        if (from < 100)
-        {
-            changed |= AddSourcePresets(presets);
-            changed |= LearnExtensions(profiles, out _, ["mdl", "smd"]);
-        }
-        // v101: "QC + SMD" (decompiling a Source engine model into its QC and SMDs) joins the palette after "SMD", not a
-        //       donut.
-        if (from < 101 && presets.All(p => p.Id != BuiltInData.DecompileModelId))
-            changed |= AddLikeNewLibrary(presets, BuiltInData.DecompileModelId);
+        // v100: removed in Verto; the step is empty so the schema numbering does not shift.
+        // v101: removed in Verto; the step is empty so the schema numbering does not shift.
         // v102: SRTM elevation tiles (.hgt, #1793) learn the images donut; custom claims stay put.
         if (from < 102)
             changed |= LearnExtensions(profiles, out _, ["hgt"]);
@@ -1305,35 +1015,16 @@ internal static class SettingsMigrations
         //       another change takes it first.)
         if (from < 103)
             changed |= LearnExtensions(profiles, out _, ["jsp"]);
-        // v104: Sequence alignments (NEXUS, FASTA, PHYLIP, #1798) learn the data donut and their "FASTA", "PHYLIP" and
-        //       "NEXUS" presets join the palette after the data presets, not a donut; custom claims stay put.
-        if (from < 104)
-        {
-            foreach (var id in new[] { "to-fasta", "to-phy", "to-nex" })
-                if (presets.All(p => p.Id != id))
-                    changed |= AddLikeNewLibrary(presets, id);
-            changed |= LearnExtensions(profiles, out _, ["nex", "nxs", "nexus", "fasta", "fa", "fas", "fna", "faa", "phy", "phylip"]);
-        }
+        // v104: removed in Verto; the step is empty so the schema numbering does not shift.
         // v105: Blizzard textures (.blp, #644) learn the images donut; custom claims stay put.
         if (from < 105)
             changed |= LearnExtensions(profiles, out _, ["blp"]);
-        // v106: "CBR" (a RAR of pictures copied as a comic, #1482) joins the palette after "CBZ", not a donut.
-        if (from < 106 && presets.All(p => p.Id != "to-cbr"))
-            changed |= AddLikeNewLibrary(presets, "to-cbr");
-        // v107: Colour-mapped PNG previews of single-band rasters (#155) join the palette after the geospatial presets,
-        //       not a donut.
-        if (from < 107)
-        {
-            foreach (var id in new[] { "geo-colours-terrain", "geo-colours-viridis" })
-                if (presets.All(p => p.Id != id))
-                    changed |= AddLikeNewLibrary(presets, id);
-        }
+        // v106: removed in Verto; the step is empty so the schema numbering does not shift.
+        // v107: removed in Verto; the step is empty so the schema numbering does not shift.
         // v108: Word backup copies (.wbk, #1840) learn the documents donut; custom claims stay put.
         if (from < 108)
             changed |= LearnExtensions(profiles, out _, ["wbk"]);
-        // v109: 3D Studio models (.3ds, #1895) learn the 3D donut; custom claims stay put.
-        if (from < 109)
-            changed |= LearnExtensions(profiles, out _, ["3ds"]);
+        // v109: removed in Verto; the step is empty so the schema numbering does not shift.
         // v110: Adobe Illustrator templates (.ait, #1726) learn the vector donut; custom claims stay put.
         if (from < 110)
             changed |= LearnExtensions(profiles, out _, ["ait"]);
@@ -1343,40 +1034,22 @@ internal static class SettingsMigrations
         // v112: jamovi data files (.omv, #1818) learn the spreadsheets donut; custom claims stay put.
         if (from < 112)
             changed |= LearnExtensions(profiles, out _, ["omv"]);
-        // v113: Windows Installer packages (.msi, #1960) learn the archives donut; custom claims stay put.
-        if (from < 113)
-            changed |= LearnExtensions(profiles, out _, ["msi"]);
-        // v114: Blu-ray picture subtitles (.sup, #1872) learn the subtitles donut; custom claims stay put.
-        if (from < 114)
-            changed |= LearnExtensions(profiles, out _, ["sup"]);
-        // v115: GeoTIFF band split and stack (#155) join the palette after the colour-mapped raster presets, not a donut.
-        if (from < 115)
-        {
-            foreach (var id in new[] { "geo-split-bands", "geo-stack-bands" })
-                if (presets.All(p => p.Id != id))
-                    changed |= AddLikeNewLibrary(presets, id);
-        }
+        // v113: removed in Verto; the step is empty so the schema numbering does not shift.
+        // v114: removed in Verto; the step is empty so the schema numbering does not shift.
+        // v115: removed in Verto; the step is empty so the schema numbering does not shift.
         // v116: "Clean scan" (#1512), after "PDF/A" as in a new library, on no donut.
         if (from < 116 && presets.All(p => p.Id != "clean-scan"))
             changed |= AddLikeNewLibrary(presets, "clean-scan");
-        // v117: AI agent skill packages (.skill, #2014) learn the archives donut; custom claims stay put.
-        if (from < 117)
-            changed |= LearnExtensions(profiles, out _, ["skill"]);
-        // v118: "Frames to video" (#2033), after the media tools as in a new library, on no donut.
-        if (from < 118 && presets.All(p => p.Id != BuiltInData.FramesToVideoId))
-            changed |= AddLikeNewLibrary(presets, BuiltInData.FramesToVideoId);
+        // v117: removed in Verto; the step is empty so the schema numbering does not shift.
+        // v118: removed in Verto; the step is empty so the schema numbering does not shift.
         // v119: Excel binary workbooks (.xlsb, #1535) learn the spreadsheets donut; custom claims stay put.
         if (from < 119)
             changed |= LearnExtensions(profiles, out _, ["xlsb"]);
         // v120: Outlook mailbox files (.pst, #1056) learn the documents donut; custom claims stay put.
         if (from < 120)
             changed |= LearnExtensions(profiles, out _, ["pst"]);
-        // v121: MDL MOL V2000 chemical structures (.mol, #954) learn the vector donut; custom claims stay put.
-        if (from < 121)
-            changed |= LearnExtensions(profiles, out _, ["mol"]);
-        // v122: XMind mind maps (.xmind, #1004) learn the vector donut; custom claims stay put.
-        if (from < 122)
-            changed |= LearnExtensions(profiles, out _, ["xmind"]);
+        // v121: removed in Verto; the step is empty so the schema numbering does not shift.
+        // v122: removed in Verto; the step is empty so the schema numbering does not shift.
         // v123: "Double size" (#2143), after "Half size" as in a new library, on no donut.
         if (from < 123 && presets.All(p => p.Id != "double-size"))
             changed |= AddLikeNewLibrary(presets, "double-size");
@@ -1386,57 +1059,22 @@ internal static class SettingsMigrations
         // v125: CALS raster drawings (.cal, .cals, #2175) learn the images donut; custom claims stay put.
         if (from < 125)
             changed |= LearnExtensions(profiles, out _, ["cal", "cals"]);
-        // v126: Microsoft Access Jet 4 databases (.mdb, #1467) learn the data donut; custom claims stay put.
-        if (from < 126)
-            changed |= LearnExtensions(profiles, out _, ["mdb"]);
+        // v126: removed in Verto; the step is empty so the schema numbering does not shift.
         // v127: generic backup copies (.bak, #1085) learn the documents donut; custom claims stay put.
         if (from < 127)
             changed |= LearnExtensions(profiles, out _, ["bak"]);
-        // v128: Sogou Pinyin dictionaries (.scel, #2211) learn the data donut; custom claims stay put.
-        if (from < 128)
-            changed |= LearnExtensions(profiles, out _, ["scel"]);
-        // v129: satellite receiver recordings (.trp, #1649) learn the video donut; custom claims stay put.
-        if (from < 129)
-            changed |= LearnExtensions(profiles, out _, ["trp"]);
-        // v130: OGC GeoPackage (.gpkg, #1007) learns the geospatial donut; custom claims stay put.
-        if (from < 130)
-            changed |= LearnExtensions(profiles, out _, ["gpkg"]);
-        // v131: ECDIS routes (.rtz, #1998) learn the geospatial donut (custom claims stay put) and "RTZ" joins the
-        //       palette after the geospatial presets, not a donut.
-        if (from < 131)
-        {
-            changed |= LearnExtensions(profiles, out _, ["rtz"]);
-            if (presets.All(p => p.Id != BuiltInData.RtzId))
-                changed |= AddLikeNewLibrary(presets, BuiltInData.RtzId);
-        }
-        // v132: DVD-Video folders (.ifo, #2173) learn the video donut; custom claims stay put.
-        if (from < 132)
-            changed |= LearnExtensions(profiles, out _, ["ifo"]);
+        // v128: removed in Verto; the step is empty so the schema numbering does not shift.
+        // v129: removed in Verto; the step is empty so the schema numbering does not shift.
+        // v130: removed in Verto; the step is empty so the schema numbering does not shift.
+        // v131: removed in Verto; the step is empty so the schema numbering does not shift.
+        // v132: removed in Verto; the step is empty so the schema numbering does not shift.
         // v133: XPS and OpenXPS documents (.xps, .oxps, #613) learn the office donut; custom claims stay put.
         if (from < 133)
             changed |= LearnExtensions(profiles, out _, ["xps", "oxps"]);
-        // v134: local HLS playlists (.m3u8, #689) learn the video donut; custom claims stay put.
-        if (from < 134)
-            changed |= LearnExtensions(profiles, out _, ["m3u8"]);
-        // v135: Final Cut Pro XML timelines (.fcpxml, #588) learn the data donut and "FCP7 XML" joins the palette;
-        //       custom claims stay put.
-        if (from < 135)
-        {
-            if (presets.All(p => p.Id != "to-fcp7xml"))
-                changed |= AddLikeNewLibrary(presets, "to-fcp7xml");
-            changed |= LearnExtensions(profiles, out _, ["fcpxml"]);
-        }
-        // v136: Standard MIDI files (.mid, .midi) and MusicXML (.musicxml, #382) learn the audio donut and "MusicXML"
-        //       joins the palette after the audio presets, not a donut; custom claims stay put.
-        if (from < 136)
-        {
-            if (presets.All(p => p.Id != "to-musicxml"))
-                changed |= AddLikeNewLibrary(presets, "to-musicxml");
-            changed |= LearnExtensions(profiles, out _, ["mid", "midi", "musicxml"]);
-        }
-        // v137: draw.io diagrams (.drawio, .dio, #1220) learn the vector donut; custom claims stay put.
-        if (from < 137)
-            changed |= LearnExtensions(profiles, out _, ["drawio", "dio"]);
+        // v134: removed in Verto; the step is empty so the schema numbering does not shift.
+        // v135: removed in Verto; the step is empty so the schema numbering does not shift.
+        // v136: removed in Verto; the step is empty so the schema numbering does not shift.
+        // v137: removed in Verto; the step is empty so the schema numbering does not shift.
         // v138: "Flatten PDF" (#2140), after "Clean scan" as in a new library, on no donut.
         if (from < 138 && presets.All(p => p.Id != BuiltInData.FlattenPdfId))
             changed |= AddLikeNewLibrary(presets, BuiltInData.FlattenPdfId);
@@ -1451,17 +1089,68 @@ internal static class SettingsMigrations
         // v141: "Sign PDF" (#2290), after the PDF page tools as in a new library, on no donut.
         if (from < 141 && presets.All(p => p.Id != BuiltInData.PdfSignId))
             changed |= AddLikeNewLibrary(presets, BuiltInData.PdfSignId);
-        // v142: TypeScript React components (.tsx) learn the text donut like .jsx did in v124, and Deluxe Paint pictures
-        // (.lbm, .ilbm, .iff, #2264) the images donut; custom claims stay put.
+        // v142: TypeScript React components (.tsx) learn the text donut like .jsx did in v124, and Deluxe Paint
+        //       pictures (.lbm, .ilbm, .iff, #2264) the images donut; custom claims stay put.
         if (from < 142)
             changed |= LearnExtensions(profiles, out _, ["tsx", "lbm", "ilbm", "iff"]);
-        // v142: SnapGene DNA files (.dna, #2259) learn the data donut and "GenBank" joins the palette; custom claims stay put.
-        if (from < 142)
+        // v142 (SnapGene part): removed in Verto; the step is empty so the schema numbering does not shift.
+        // v143 (Verto): the scope is DOCX, PDF, images, spreadsheets and Markdown. The built-in presets and
+        //       donuts outside it leave the library; presets and donuts the user made or renamed stay.
+        if (from < 143)
+            changed |= PruneOutOfScope(presets, profiles);
+        // v144 (Verto Fase 3): "Remove background with AI" (RMBG-1.4, model downloaded once only after the
+        // user agrees), after the plain-background "Cut out" as in a new library, and on the back of the
+        // images donut after "Cut out" when that face still holds "Cut out", the user hasn't put the AI
+        // preset on the front, and the face has room; a full face, or one without "Cut out", keeps the
+        // preset in the library only, for Settings -> Toolbar.
+        if (from < 144)
         {
-            if (presets.All(p => p.Id != "to-gb"))
-                changed |= AddLikeNewLibrary(presets, "to-gb");
-            changed |= LearnExtensions(profiles, out _, ["dna"]);
+            if (presets.All(p => p.Id != "remove-background-ai"))
+                changed |= AddLikeNewLibrary(presets, "remove-background-ai");
+            if (profiles.FirstOrDefault(p => p.Id == "images") is { BackPresetIds: { } back } images
+                && back.Contains("remove-background") && !back.Contains("remove-background-ai")
+                && !images.PresetIds.Contains("remove-background-ai")
+                && back.Count < ToolbarProfile.MaxSlices)
+            {
+                InsertAfter(back, "remove-background-ai", "remove-background");
+                changed = true;
+            }
         }
+        return changed;
+    }
+
+    /// <summary>
+    /// Removes the built-in presets Verto removed (<see cref="BuiltInData.RemovedBuiltInPresets"/>) and the
+    /// built-in donuts of <see cref="BuiltInData.OutOfScopeProfileIds"/>, with every slice that pointed at a
+    /// removed preset. A preset or donut the user made has an id of its own and stays, and so does a built-in
+    /// one the user renamed; an edited but unrenamed built-in preset goes with the rest, since its converter
+    /// is gone. Also run on a bundle import, so an old Filee bundle can't bring the removed donuts back.
+    /// </summary>
+    internal static bool PruneOutOfScope(List<Preset> presets, List<ToolbarProfile> profiles)
+    {
+        var shipped = BuiltInData.RemovedBuiltInPresets.ToDictionary(p => p.Id, StringComparer.Ordinal);
+        var removed = new HashSet<string>(StringComparer.Ordinal);
+        var changed = presets.RemoveAll(preset =>
+        {
+            if (!shipped.TryGetValue(preset.Id, out var builtIn)
+                || preset.Name != builtIn.Name || preset.NameKey != builtIn.NameKey)
+                return false;
+            removed.Add(preset.Id);
+            return true;
+        }) > 0;
+        // Slices that pointed at a removed built-in the library no longer has are dangling either way.
+        foreach (var id in shipped.Keys.Where(id => presets.All(p => p.Id != id)))
+            removed.Add(id);
+        foreach (var profile in profiles)
+        {
+            changed |= profile.PresetIds.RemoveAll(removed.Contains) > 0;
+            if (profile.BackPresetIds is { } back)
+                changed |= back.RemoveAll(removed.Contains) > 0;
+        }
+        foreach (var group in presets.Where(p => p.IsGroup))
+            changed |= group.SubPresetIds.RemoveAll(removed.Contains) > 0;
+        changed |= profiles.RemoveAll(profile =>
+            BuiltInData.OutOfScopeProfileIds.Contains(profile.Id) && string.IsNullOrEmpty(profile.Name)) > 0;
         return changed;
     }
 
@@ -1471,7 +1160,7 @@ internal static class SettingsMigrations
     /// </summary>
     internal static bool KeepPictureSlides(IEnumerable<Preset> presets)
     {
-        var shipped = BuiltInData.CreatePresets().ToDictionary(p => p.Id, StringComparer.Ordinal);
+        var shipped = BuiltInData.CreateAllPresets().ToDictionary(p => p.Id, StringComparer.Ordinal);
         var changed = false;
         foreach (var preset in presets)
         {
@@ -1487,13 +1176,14 @@ internal static class SettingsMigrations
         static string Json(Preset preset) => JsonSerializer.Serialize([preset], FileeJsonContext.Default.ListPreset);
     }
 
-    private static bool AddTranslatePreset(List<Preset> presets) => AddLikeNewLibrary(presets, "translate");
 
     /// <summary>Adds the built-in preset <paramref name="id"/> after the built-in preset before it in a new library.</summary>
     private static bool AddLikeNewLibrary(List<Preset> presets, string id)
     {
-        var defaults = BuiltInData.CreatePresets();
+        var defaults = BuiltInData.CreateAllPresets();
         var at = defaults.FindIndex(p => p.Id == id);
+        if (at < 0)
+            return false; // a preset Verto removed; its migration step is empty and never asks
         var after = defaults.Take(at).Select(p => presets.FindIndex(existing => existing.Id == p.Id)).LastOrDefault(i => i >= 0, -1);
         presets.Insert(after + 1, defaults[at]);
         return true;
@@ -1523,101 +1213,6 @@ internal static class SettingsMigrations
         return changed;
     }
 
-    private static bool AddGamePacks(List<Preset> presets)
-    {
-        var at = presets.FindIndex(p => p.Id == "to-tar");
-        at = at < 0 ? presets.Count : at + 1;
-        var changed = false;
-        foreach (var preset in BuiltInData.GamePackPresets())
-        {
-            if (presets.FirstOrDefault(p => p.Id == preset.Id) is { } existing)
-            {
-                at = presets.IndexOf(existing) + 1;
-                continue;
-            }
-            presets.Insert(at++, preset);
-            changed = true;
-        }
-        return changed;
-    }
-
-    /// <summary>
-    /// "GMA" after the last game pack of the library (else after "TAR", else at the end); the game packs the user removed
-    /// stay removed.
-    /// </summary>
-    private static bool AddGma(List<Preset> presets)
-    {
-        if (presets.Any(p => p.Id == "to-gma"))
-            return false;
-        var packs = BuiltInData.GamePackPresets().Select(p => p.Id).ToHashSet();
-        var at = presets.FindLastIndex(p => packs.Contains(p.Id));
-        if (at < 0)
-            at = presets.FindIndex(p => p.Id == "to-tar");
-        presets.Insert(at < 0 ? presets.Count : at + 1, BuiltInData.GamePackPresets().Single(p => p.Id == "to-gma"));
-        return true;
-    }
-
-    /// <summary>"SMD" after the last 3D model preset of the library (glTF), or at the end.</summary>
-    private static bool AddSourcePresets(List<Preset> presets)
-    {
-        var changed = false;
-        // Only "SMD": "QC + SMD" came a step later.
-        foreach (var preset in BuiltInData.SourceModelPresets().Where(p => p.Id == "to-smd" && presets.All(existing => existing.Id != p.Id)))
-        {
-            var models = BuiltInData.ModelPresets().Select(p => p.Id).ToHashSet();
-            var last = presets.FindLastIndex(p => models.Contains(p.Id));
-            presets.Insert(last < 0 ? presets.Count : last + 1, preset);
-            changed = true;
-        }
-        return changed;
-    }
-
-    private static bool AddCropVideo(List<Preset> presets)
-    {
-        var at = presets.FindIndex(p => p.Id == "tool-clip");
-        at = at < 0 ? presets.Count : at + 1;
-        var changed = false;
-        foreach (var preset in BuiltInData.CropVideoPresets())
-        {
-            if (presets.FirstOrDefault(p => p.Id == preset.Id) is { } existing)
-            {
-                // Saved since by an older Filee, which dropped the option and left a plain "same format" preset.
-                if (preset.CropsVideo && !existing.CropsVideo && existing.TargetFormat == preset.TargetFormat)
-                {
-                    existing.Media.CropFrame = preset.Media.CropFrame;
-                    changed = true;
-                }
-                at = presets.IndexOf(existing) + 1;
-                continue;
-            }
-            presets.Insert(at++, preset);
-            changed = true;
-        }
-        return changed;
-    }
-
-    private static bool AddCaptionPreset(List<Preset> presets, List<ToolbarProfile> profiles)
-    {
-        var changed = false;
-        var caption = BuiltInData.CreatePresets().First(p => p.Id == "caption-video");
-        if (presets.FirstOrDefault(p => p.Id == caption.Id) is { } existing)
-        {
-            if (!existing.Media.Caption && existing.TargetFormat == caption.TargetFormat)
-            {
-                existing.Media.Caption = true;
-                changed = true;
-            }
-        }
-        else
-        {
-            var at = presets.FindLastIndex(p => p.Id is "extract-audio" or "to-mp3");
-            presets.Insert(at < 0 ? presets.Count : at + 1, caption);
-            changed = true;
-        }
-        changed |= Offer(presets, profiles, "video", caption.Id, "extract-subtitles");
-        changed |= Offer(presets, profiles, "audio", caption.Id, "to-aac");
-        return changed;
-    }
 
     private static bool AddMergeImages(List<Preset> presets, List<ToolbarProfile> profiles)
     {
@@ -1652,42 +1247,18 @@ internal static class SettingsMigrations
         return true;
     }
 
-    private static bool AddCalendarPreset(List<Preset> presets, List<ToolbarProfile> profiles)
-    {
-        var changed = false;
-        if (presets.All(p => p.Id != "to-ics"))
-        {
-            var preset = BuiltInData.DataPresets().Single(p => p.Id == "to-ics");
-            var after = presets.FindIndex(p => p.Id == "to-vcf");
-            presets.Insert(after < 0 ? presets.Count : after + 1, preset);
-            changed = true;
-        }
-
-        if (profiles.FirstOrDefault(p => p.Id == "spreadsheets") is { BackPresetIds: { } back }
-            && !back.Contains("to-ics") && back.Count < ToolbarProfile.MaxSlices)
-        {
-            var after = back.IndexOf("to-vcf");
-            var beforeZip = back.IndexOf("zip-all");
-            back.Insert(after >= 0 ? after + 1 : beforeZip >= 0 ? beforeZip : back.Count, "to-ics");
-            changed = true;
-        }
-        return changed;
-    }
 
     /// <summary>Where schema 37 offers its tools: (donut, presets for its back face).</summary>
     private static readonly (string Profile, string[] Presets)[] Version37Offers =
     [
         ("images", ["compress-image", "remove-metadata"]),
         ("pdf", ["remove-metadata"]),
-        ("video", ["compress-video", "merge-videos", "extract-audio"]),
-        ("audio", ["compress-audio", "merge-audio", "remove-metadata"]),
     ];
 
     private static bool AddMediaTools(List<Preset> presets, List<ToolbarProfile> profiles)
     {
         var changed = false;
-        var at = presets.FindLastIndex(p => p.Id is "motion-photo-android" or "live-photo-iphone" or "extract-motion");
-        at = at < 0 ? presets.Count : at + 1;
+        var at = presets.Count;
         foreach (var tool in BuiltInData.MediaToolPresets())
         {
             if (presets.Any(p => p.Id == tool.Id))
@@ -1699,18 +1270,6 @@ internal static class SettingsMigrations
         {
             if (profiles.FirstOrDefault(p => p.Id == profileId) is not { BackPresetIds: { } back } profile)
                 continue;
-            // "Extract audio" writes the same M4A as the plain M4A slice, copying the sound where it can: it takes that
-            // slice's place on the video donut's back, or comes in with the other tools when there is room.
-            if (profileId == "video" && !back.Contains("extract-audio") && !profile.PresetIds.Contains("extract-audio")
-                && presets.Any(p => p.Id == "extract-audio"))
-            {
-                var m4a = back.IndexOf("to-m4a");
-                if (m4a >= 0)
-                {
-                    back[m4a] = "extract-audio";
-                    changed = true;
-                }
-            }
             foreach (var id in ids)
             {
                 if (back.Contains(id) || profile.PresetIds.Contains(id) || back.Count >= ToolbarProfile.MaxSlices
@@ -1741,52 +1300,19 @@ internal static class SettingsMigrations
         foreach (var profile in profiles.Where(p => p.BackPresetIds is null && frozen.ContainsKey(p.Id)))
         {
             var front = storedFronts?.GetValueOrDefault(profile.Id) ?? profile.PresetIds;
-            var fresh = current[profile.Id];
+            var fresh = current.GetValueOrDefault(profile.Id);
             // Presentations, CAD and mixed have the same front in both layouts, so the front can't tell a new library
             // from an existing one. Text: the Filee 1.0.1 front plus HWP from schema 7 is exactly the new text front.
             // Their schema 58 back faces hold every slot of the new ones.
-            var isNew = front.SequenceEqual(fresh.PresetIds)
+            var isNew = fresh is not null && front.SequenceEqual(fresh.PresetIds)
                         && !fresh.PresetIds.SequenceEqual(frozen[profile.Id].PresetIds)
                         && profile.Id != "text";
-            profile.BackPresetIds = ((isNew ? fresh : frozen[profile.Id]).BackPresetIds ?? []).Where(ids.Contains).ToList();
+            profile.BackPresetIds = ((isNew ? fresh! : frozen[profile.Id]).BackPresetIds ?? []).Where(ids.Contains).ToList();
             changed = true;
         }
         return changed;
     }
 
-    private static bool AddClipTool(List<Preset> presets, List<ToolbarProfile> profiles)
-    {
-        var changed = false;
-        var clip = BuiltInData.ClipPresets().Single();
-        if (presets.FirstOrDefault(p => p.Id == clip.Id) is { } existing)
-        {
-            if (!existing.IsClipTool)
-            {
-                existing.Kind = PresetKind.Tool;
-                existing.Tool = Preset.ClipTool;
-                existing.TargetFormat = clip.TargetFormat;
-                existing.SubPresetIds = [];
-                changed = true;
-            }
-        }
-        else
-        {
-            var at = presets.FindLastIndex(p => p.Id is "motion-photo-android" or "live-photo-iphone" or "extract-motion");
-            presets.Insert(at < 0 ? presets.Count : at + 1, clip);
-            changed = true;
-        }
-        if (profiles.FirstOrDefault(p => p.Id == "video") is { BackPresetIds: { } back } video
-            && !back.Contains(clip.Id) && !video.PresetIds.Contains(clip.Id))
-        {
-            changed |= back.Remove("to-flac");
-            if (back.Count < ToolbarProfile.MaxSlices)
-            {
-                back.Insert(0, clip.Id);
-                changed = true;
-            }
-        }
-        return changed;
-    }
 
     private static bool AddImageEditTool(List<Preset> presets, List<ToolbarProfile> profiles)
     {
@@ -1870,112 +1396,6 @@ internal static class SettingsMigrations
         return changed;
     }
 
-    private static bool AddGeo(List<Preset> presets, List<ToolbarProfile> profiles)
-    {
-        var changed = false;
-        foreach (var preset in BuiltInData.GeoPresets().Where(p => presets.All(existing => existing.Id != p.Id)))
-        {
-            presets.Add(preset);
-            changed = true;
-        }
-        // Only the geospatial extensions: others a user removed from a built-in donut stay removed.
-        changed |= LearnExtensions(profiles, out var claimed, BuiltInData.GeoProfile().Extensions);
-        if (profiles.Any(p => p.Id == "geo"))
-            return changed;
-
-        var geo = BuiltInData.ProfilesSchema58().Single(p => p.Id == "geo");
-        // Only the extensions no donut of the user takes yet.
-        geo.Extensions = geo.Extensions.Where(claimed.Add).ToList();
-        if (geo.Extensions.Count == 0)
-            return changed;
-        var ids = presets.Select(p => p.Id).ToHashSet();
-        geo.PresetIds = geo.PresetIds.Where(ids.Contains).ToList();
-        var after = profiles.FindIndex(p => p.Id == "models");
-        if (after < 0)
-            after = profiles.FindIndex(p => p.Id == "data");
-        if (after < 0)
-            after = profiles.FindIndex(p => p.Id == "fonts");
-        var insertAt = after >= 0 ? after + 1 : profiles.FindIndex(p => p.IsFallback);
-        profiles.Insert(insertAt < 0 ? profiles.Count : insertAt, geo);
-        return true;
-    }
-
-    private static bool AddPdfSlides(List<Preset> presets, List<ToolbarProfile> profiles)
-    {
-        var changed = false;
-        if (presets.All(p => p.Id != "pdf-slides"))
-        {
-            var at = presets.FindIndex(p => p.Id == "pdf-split");
-            presets.Insert(at < 0 ? presets.Count : at + 1, BuiltInData.PdfSlidesPresets().Single());
-            changed = true;
-        }
-        if (profiles.FirstOrDefault(p => p.Id == "pdf") is { } pdf && pdf.PresetIds.SequenceEqual(BuiltInData.PdfDonutBefore18))
-        {
-            pdf.PresetIds = [.. BuiltInData.PdfDonut];
-            return true;
-        }
-        return Offer(presets, profiles, "pdf", "pdf-slides", "to-docx") || changed;
-    }
-
-    private static bool AddData(List<Preset> presets, List<ToolbarProfile> profiles)
-    {
-        var changed = false;
-        foreach (var preset in BuiltInData.DataPresets().Where(p => presets.All(existing => existing.Id != p.Id)))
-        {
-            presets.Add(preset);
-            changed = true;
-        }
-        changed |= LearnExtensions(profiles, out var claimed);
-
-        if (profiles.All(p => p.Id != "data"))
-        {
-            var data = BuiltInData.ProfilesSchema58().Single(p => p.Id == "data");
-            // Only the extensions no donut of the user takes yet.
-            data.Extensions = data.Extensions.Where(claimed.Add).ToList();
-            if (data.Extensions.Count > 0)
-            {
-                var presetIds = presets.Select(p => p.Id).ToHashSet();
-                data.PresetIds = data.PresetIds.Where(presetIds.Contains).ToList();
-                var fonts = profiles.FindIndex(p => p.Id == "fonts");
-                var insertAt = fonts >= 0 ? fonts + 1 : profiles.FindIndex(p => p.IsFallback);
-                profiles.Insert(insertAt < 0 ? profiles.Count : insertAt, data);
-                changed = true;
-            }
-        }
-
-        changed |= Offer(presets, profiles, "spreadsheets", "to-json", "to-csv");
-        return changed;
-    }
-
-    private static bool AddCodecsAndSubtitles(List<Preset> presets, List<ToolbarProfile> profiles)
-    {
-        var changed = false;
-        foreach (var preset in BuiltInData.CodecAndSubtitlePresets().Where(p => presets.All(existing => existing.Id != p.Id)))
-        {
-            presets.Add(preset);
-            changed = true;
-        }
-        changed |= LearnExtensions(profiles, out var claimed);
-
-        if (profiles.All(p => p.Id != "subtitles"))
-        {
-            var subtitles = BuiltInData.ProfilesSchema58().Single(p => p.Id == "subtitles");
-            subtitles.Extensions = subtitles.Extensions.Where(claimed.Add).ToList();
-            if (subtitles.Extensions.Count > 0)
-            {
-                var ids = presets.Select(p => p.Id).ToHashSet();
-                subtitles.PresetIds = subtitles.PresetIds.Where(ids.Contains).ToList();
-                var audio = profiles.FindIndex(p => p.Id == "audio");
-                var insertAt = audio >= 0 ? audio + 1 : profiles.FindIndex(p => p.IsFallback);
-                profiles.Insert(insertAt < 0 ? profiles.Count : insertAt, subtitles);
-                changed = true;
-            }
-        }
-
-        changed |= Offer(presets, profiles, "video", "mp4-hevc", "mp4-720");
-        changed |= Offer(presets, profiles, "video", "extract-subtitles", "to-mp3");
-        return changed;
-    }
 
     /// <summary>
     /// Adds the default extensions of the built-in donuts that no donut of the user takes yet.
@@ -1999,32 +1419,6 @@ internal static class SettingsMigrations
         return changed;
     }
 
-    private static bool AddModels(List<Preset> presets, List<ToolbarProfile> profiles)
-    {
-        var changed = false;
-        foreach (var preset in BuiltInData.ModelPresets().Where(p => presets.All(existing => existing.Id != p.Id)))
-        {
-            presets.Add(preset);
-            changed = true;
-        }
-        changed |= LearnExtensions(profiles, out var claimed);
-        if (profiles.Any(p => p.Id == "models"))
-            return changed;
-
-        var models = BuiltInData.ProfilesSchema58().Single(p => p.Id == "models");
-        // Only the extensions no donut of the user takes yet.
-        models.Extensions = models.Extensions.Where(claimed.Add).ToList();
-        if (models.Extensions.Count == 0)
-            return changed;
-        var ids = presets.Select(p => p.Id).ToHashSet();
-        models.PresetIds = models.PresetIds.Where(ids.Contains).ToList();
-        var after = profiles.FindIndex(p => p.Id == "data");
-        if (after < 0)
-            after = profiles.FindIndex(p => p.Id == "fonts");
-        var insertAt = after >= 0 ? after + 1 : profiles.FindIndex(p => p.IsFallback);
-        profiles.Insert(insertAt < 0 ? profiles.Count : insertAt, models);
-        return true;
-    }
 
     private static bool AddCatalog(List<Preset> presets, List<ToolbarProfile> profiles)
     {
@@ -2034,37 +1428,15 @@ internal static class SettingsMigrations
             presets.Add(preset);
             changed = true;
         }
-        var presetIds = presets.Select(p => p.Id).ToHashSet();
-        changed |= LearnExtensions(profiles, out var claimed);
-
-        var text = profiles.FindIndex(p => p.Id == "text");
-        var insertAt = text >= 0 ? text + 1 : profiles.FindIndex(p => p.IsFallback);
-        insertAt = insertAt < 0 ? profiles.Count : insertAt;
-        foreach (var profile in BuiltInData.ProfilesSchema58().Where(p => p.Id is "ebooks" or "video" or "audio" or "vector" or "archives" or "cad" or "fonts")
-                     .Where(p => profiles.All(existing => existing.Id != p.Id)))
-        {
-            // Only the extensions no donut of the user takes yet.
-            profile.Extensions = profile.Extensions.Where(claimed.Add).ToList();
-            if (profile.Extensions.Count == 0)
-                continue;
-            profile.PresetIds = profile.PresetIds.Where(presetIds.Contains).ToList();
-            profiles.Insert(insertAt++, profile);
-            changed = true;
-        }
-
+        changed |= LearnExtensions(profiles, out _);
         changed |= Offer(presets, profiles, "pdf", "to-docx", "to-jpg");
-        changed |= Offer(presets, profiles, profiles.FirstOrDefault(p => p.IsFallback)?.Id ?? "mixed", "zip-all", "merge-pdf");
         return changed;
     }
 
     /// <summary>Presets that settings schema 7 puts on the built-in donuts: (donut, preset, after which preset).</summary>
     private static readonly (string Profile, string Preset, string After)[] Version7Offers =
     [
-        ("pdf", "to-md", "to-txt"), ("pdf", "to-epub", "to-md"), ("pdf", "to-hwp", "to-hwpx"),
-        ("office", "to-hwp", "to-hwpx"), ("office", "to-png", "to-epub"),
-        ("hwp", "to-hwp", "to-hwpx"), ("hwp", "to-jpg", "to-png"), ("hwp", "to-epub", "to-md"),
-        ("spreadsheets", "to-hwp", "to-hwpx"), ("presentations", "to-hwp", "to-hwpx"),
-        ("text", "to-hwp", "to-hwpx"), ("ebooks", "to-hwp", "to-hwpx"),
+        ("pdf", "to-md", "to-txt"), ("office", "to-png", "to-txt"),
     ];
 
     /// <summary>
@@ -2091,5 +1463,16 @@ internal static class SettingsMigrations
             list.Add(id);
         else
             list.Insert(index, id);
+    }
+
+    private static void InsertAfter(List<string> list, string id, string after)
+    {
+        if (list.Contains(id))
+            return;
+        var index = list.IndexOf(after);
+        if (index < 0)
+            list.Add(id);
+        else
+            list.Insert(index + 1, id);
     }
 }

@@ -6,6 +6,7 @@ using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Filee.App.Services;
+using Filee.Core.Ai;
 using Filee.Core.Conversion;
 using Filee.Core.Localization;
 using Filee.Core.Settings;
@@ -22,9 +23,6 @@ public sealed partial class EngineItemViewModel(IConverter converter, EngineStat
     [ObservableProperty] private bool _isDragging;
 
     public IConverter Converter { get; } = converter;
-    public bool IsTranslator => Converter.Id == "translator";
-    /// <summary>Manage Ollama is for Ollama only: an OpenAI-compatible server manages its models itself (#1722).</summary>
-    public bool ShowManageOllama => IsTranslator && !Filee.Engines.Translation.AiServer.IsOpenAi;
     /// <summary>Localized descriptive name, retaining the engine's technical name for unregistered engines.</summary>
     public string Name
     {
@@ -86,148 +84,26 @@ public sealed partial class EnginesPageViewModel : ObservableObject, IDisposable
         _catalog = catalog;
         _loc = loc;
         _downloads = downloads;
-        _libreOfficeForSlides = store.Settings.LibreOfficeForSlides;
-        _libreOfficeForHwp = store.Settings.LibreOfficeForHwp;
-        _libreOfficeForDocuments = store.Settings.LibreOfficeForDocuments;
-        _libreOfficeForSheets = store.Settings.LibreOfficeForSheets;
-        _useOpenAiServer = store.Settings.AiServer == AiServerKind.OpenAiCompatible;
-        _openAiServerUrl = store.Settings.OpenAiServerUrl;
-        _aiServerTimeoutMinutes = Math.Clamp(store.Settings.AiServerTimeoutMinutes, AppSettings.MinAiServerTimeoutMinutes, AppSettings.MaxAiServerTimeoutMinutes);
-        _whisperExtraArguments = store.Settings.WhisperExtraArguments;
         _catalog.Changed += OnCatalogChanged;
         Reload();
     }
 
-    /// <summary>Presentations → PDF through LibreOffice when it is installed (App.ApplySettings re-checks the engines).</summary>
-    [ObservableProperty] private bool _libreOfficeForSlides;
-
-    /// <summary>HWP / HWPX → PDF through LibreOffice and H2Orestart instead of rhwp.</summary>
-    [ObservableProperty] private bool _libreOfficeForHwp;
-
-    /// <summary>Word documents → PDF through LibreOffice instead of the built-in route.</summary>
-    [ObservableProperty] private bool _libreOfficeForDocuments;
-
-    /// <summary>Spreadsheets → PDF through LibreOffice instead of the built-in route.</summary>
-    [ObservableProperty] private bool _libreOfficeForSheets;
-
-    partial void OnLibreOfficeForSlidesChanged(bool value)
-    {
-        _store.Settings.LibreOfficeForSlides = value;
-        _store.SaveSettings();
-    }
-
-    partial void OnLibreOfficeForHwpChanged(bool value)
-    {
-        _store.Settings.LibreOfficeForHwp = value;
-        _store.SaveSettings();
-    }
-
-    partial void OnLibreOfficeForDocumentsChanged(bool value)
-    {
-        _store.Settings.LibreOfficeForDocuments = value;
-        _store.SaveSettings();
-    }
-
-    partial void OnLibreOfficeForSheetsChanged(bool value)
-    {
-        _store.Settings.LibreOfficeForSheets = value;
-        _store.SaveSettings();
-    }
-
-    /// <summary>Extra whisper-cli arguments, e.g. <c>--vad</c>; the next transcription uses them (App.ApplySettings).</summary>
-    [ObservableProperty] private string _whisperExtraArguments;
-
-    // Saved after a short pause in typing, like the server address below: each save applies all the settings.
-    private DispatcherTimer? _whisperExtraArgumentsSave;
-
-    partial void OnWhisperExtraArgumentsChanged(string value)
-    {
-        if (_whisperExtraArgumentsSave is null)
-        {
-            _whisperExtraArgumentsSave = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(700) };
-            _whisperExtraArgumentsSave.Tick += (_, _) => SaveWhisperExtraArguments();
-        }
-        _whisperExtraArgumentsSave.Stop();
-        _whisperExtraArgumentsSave.Start();
-    }
-
-    /// <summary>Saves the typed whisper-cli arguments now, if they changed.</summary>
-    internal void SaveWhisperExtraArguments()
-    {
-        _whisperExtraArgumentsSave?.Stop();
-        var keep = WhisperExtraArguments?.Trim() ?? "";
-        if (keep == _store.Settings.WhisperExtraArguments)
-            return;
-        _store.Settings.WhisperExtraArguments = keep;
-        _store.SaveSettings();
-    }
-
-    /// <summary>Translation talks to an OpenAI-compatible server (/v1) instead of Ollama (#1722).</summary>
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(OpenAiServerUrlRefused))]
-    private bool _useOpenAiServer;
-
-    /// <summary>The OpenAI-compatible server's address, e.g. http://localhost:8080/v1.</summary>
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(OpenAiServerUrlRefused))]
-    private string? _openAiServerUrl;
-
-    /// <summary>The typed address isn't on this computer (or can't be read), so it isn't used.</summary>
-    public bool OpenAiServerUrlRefused => UseOpenAiServer && !string.IsNullOrWhiteSpace(OpenAiServerUrl)
-                                          && Filee.Engines.Translation.OllamaEndpoint.ParseOpenAiBase(OpenAiServerUrl) is null;
-
-    partial void OnUseOpenAiServerChanged(bool value)
-    {
-        _store.Settings.AiServer = value ? AiServerKind.OpenAiCompatible : AiServerKind.Ollama;
-        _store.SaveSettings(); // App.ApplySettings re-checks the translator
-    }
-
-    // Saved after a short pause in typing, not on every key: each save makes the app ask the server again.
-    private DispatcherTimer? _openAiServerUrlSave;
-
-    partial void OnOpenAiServerUrlChanged(string? value)
-    {
-        if (_openAiServerUrlSave is null)
-        {
-            _openAiServerUrlSave = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(700) };
-            _openAiServerUrlSave.Tick += (_, _) =>
-            {
-                _openAiServerUrlSave.Stop();
-                SaveOpenAiServerUrl();
-            };
-        }
-        _openAiServerUrlSave.Stop();
-        _openAiServerUrlSave.Start();
-    }
-
-    /// <summary>Saves the typed /v1 address now (only its parsed base, or the text without a password).</summary>
-    internal void SaveOpenAiServerUrl()
-    {
-        _openAiServerUrlSave?.Stop();
-        var keep = Filee.Engines.Translation.OllamaEndpoint.OpenAiAddressToKeep(OpenAiServerUrl);
-        if (keep == _store.Settings.OpenAiServerUrl)
-            return;
-        _store.Settings.OpenAiServerUrl = keep;
-        _store.SaveSettings();
-    }
-
-    /// <summary>How many minutes one request to the AI server may take to answer, 1 to 60 (#2222).</summary>
-    [ObservableProperty] private int _aiServerTimeoutMinutes;
-
-    partial void OnAiServerTimeoutMinutesChanged(int value)
-    {
-        var minutes = Math.Clamp(value, AppSettings.MinAiServerTimeoutMinutes, AppSettings.MaxAiServerTimeoutMinutes);
-        if (minutes != value)
-        {
-            AiServerTimeoutMinutes = minutes; // runs this again with the clamped value, which saves
-            return;
-        }
-        _store.Settings.AiServerTimeoutMinutes = minutes;
-        _store.SaveSettings(); // App.ApplySettings hands it to the translator
-    }
 
     /// <summary>Optional engines that are downloaded on demand.</summary>
     public IReadOnlyList<EnginePackageState> Packages => _downloads.Packages;
+
+    /// <summary>
+    /// The RMBG-1.4 model behind "Remove background with AI" (Juanvert Fase 3): downloaded once, only
+    /// after the user agrees in its window, then used locally and offline.
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(RmbgModelStatus))]
+    private bool _rmbgModelReady = RmbgModel.IsDownloaded;
+
+    public string RmbgModelStatus => _loc[RmbgModelReady ? "engines.rmbg_ready" : "engines.rmbg_missing"];
+
+    /// <summary>Re-reads whether the AI model is here, after its download window closed.</summary>
+    public void RefreshRmbgModelStatus() => RmbgModelReady = RmbgModel.IsDownloaded;
 
     public ObservableCollection<EngineItemViewModel> Engines { get; } = [];
 
@@ -283,9 +159,6 @@ public sealed partial class EnginesPageViewModel : ObservableObject, IDisposable
     public void Dispose()
     {
         _catalog.Changed -= OnCatalogChanged;
-        // Another page was opened, or the window closed, right after typing.
-        if (_whisperExtraArgumentsSave is { IsEnabled: true })
-            SaveWhisperExtraArguments();
     }
 
     private void Reload()
@@ -311,7 +184,6 @@ public sealed partial class EnginesPageViewModel : ObservableObject, IDisposable
         var minimumSpin = Task.Delay(Motion.Enabled ? MinimumRecheckTime : TimeSpan.Zero);
         EngineEnvironment.ForgetSystemCopies(); // a tool installed meanwhile is found
         _downloads.RefreshStatus();
-        _ = Task.Run(Filee.Engines.Translation.TranslatorConverter.PerformCheck);
         _catalog.Refresh();
         _ = _catalog.CheckInBackgroundAsync();
         await minimumSpin;

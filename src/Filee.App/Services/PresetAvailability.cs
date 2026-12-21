@@ -4,7 +4,6 @@ using Filee.Core.Conversion;
 using Filee.Core.Formats;
 using Filee.Core.Localization;
 using Filee.Core.Presets;
-using Filee.Engines.Media;
 
 namespace Filee.App.Services;
 
@@ -67,23 +66,12 @@ public sealed class PresetAvailability
         return usable;
     }
 
-    /// <summary>Counts only runnable inputs; an envelope's operation is unknown until its file is opened.</summary>
-    public OrdinaryConversion OrdinaryConversionFor(Preset preset, IReadOnlyList<FileFormat> formats)
-    {
-        Func<string, bool>? asNamed = preset.Id switch
-        {
-            "extract-frames-png" or "extract-frames-jpg" => preset.SavesFramesOf,
-            "extract-motion" => preset.ExtractsMotionOf,
-            _ => null,
-        };
-        if (asNamed is null)
-            return OrdinaryConversion.None;
-        var usable = UsableFormats(preset, formats);
-        var ordinary = usable.Count(format => !asNamed(format.Id)
-            && !_catalog.All.OfType<IEnvelopeOpener>().Any(opener => opener.Opens(format.Id)));
-        return ordinary == 0 ? OrdinaryConversion.None
-            : ordinary == usable.Count ? OrdinaryConversion.All : OrdinaryConversion.Some;
-    }
+    /// <summary>
+    /// The extraction presets this counted for are gone (Fase 1), so no preset converts inputs without its named
+    /// operation any more; kept so the donut and toolbar notices keep their shape.
+    /// </summary>
+    public OrdinaryConversion OrdinaryConversionFor(Preset preset, IReadOnlyList<FileFormat> formats) =>
+        OrdinaryConversion.None;
 
     private EnginePackageState? PackageEnabling(Func<RoutePlanner, bool> possible, Func<EnginePackageState, RoutePlanner> plannerFor) =>
         _packages.FirstOrDefault(p => !p.IsInstalled && possible(plannerFor(p)));
@@ -135,26 +123,9 @@ public sealed class PresetAvailability
     {
         if (preset.IsCopyToFolder)
             return new(PresetUse.Usable, null);
-        // A custom upscaling model (#1869) that isn't added on this computer, or whose files are gone.
-        if (preset.Upscale.Enabled && !Filee.Engines.Upscale.UpscaleModels.IsUsable(preset.Upscale.Model))
-            return new(PresetUse.Unusable, _loc["error.upscale_model_missing"]);
-        // Single-file compressors also implement combining, but cannot hold a directory tree.
-        if (formats.Count > 0 && formats.All(f => f.Id == FormatRegistry.Folder) && !BuiltInData.AcceptsFolders(preset))
+        // A folder itself converts with no preset but "Copy to folder" (returned above).
+        if (formats.Count > 0 && formats.All(f => f.Id == FormatRegistry.Folder))
             return new(PresetUse.Unusable, _loc["error.no_route"]);
-
-        if (preset.IsClipTool)
-        {
-            // Any video or sound among the files: the others are left out when the clip window opens.
-            var videos = formats.Where(f => f.Category == FormatCategory.Video || f.IsSound).ToList();
-            if (videos.Count == 0)
-                return new(PresetUse.Unusable, _loc["error.unsupported_source"]);
-            bool CanCut(RoutePlanner planner) => videos.Any(f => ClipTool.CanCut(f.Id, planner));
-            if (CanCut(installedPlanner()))
-                return new(PresetUse.Usable, null);
-            return packageEnabling(CanCut) is { } needed
-                ? new(PresetUse.NeedsPackage, _loc.Format("engine.reason.needs_package", needed.Name))
-                : new(PresetUse.Unusable, _loc["error.no_route"]);
-        }
 
         // Any picture among the files: the others are left out when the window opens.
         if (preset.IsImageEditTool)
@@ -169,10 +140,6 @@ public sealed class PresetAvailability
             return formats.Any(f => HideService.CanOpen(f.Id))
                 ? new(PresetUse.Usable, null)
                 : new(PresetUse.Unusable, _loc["error.images_only"]);
-        if (preset.IsMetadataTool)
-            return formats.Any(WindowService.MetadataReadable)
-                ? new(PresetUse.Usable, null)
-                : new(PresetUse.Unusable, _loc["error.unsupported_source"]);
         if (preset.IsHideTool)
             return formats.Any(f => HideService.CanOpen(f.Id))
                 ? new(PresetUse.Usable, null)
@@ -182,27 +149,16 @@ public sealed class PresetAvailability
             return formats.Any(f => f.Id == "pdf" || HideService.CanOpen(f.Id))
                 ? new(PresetUse.Usable, null)
                 : new(PresetUse.Unusable, _loc["error.unsupported_source"]);
-        if (preset.IsUpscaleTool)
-            return formats.Any(f => UpscaleTool.CanUpscale(f.Id))
-                ? new(PresetUse.Usable, null)
-                : new(PresetUse.Unusable, _loc["error.images_only"]);
 
         if (preset.IsTool)
         {
             if (preset.Id == "tool-sheet-studio")
             {
-                if (formats.Count > 0 && formats.All(format => format.Id == "xlsx"))
-                {
-                    var libreOffice = _catalog.All.FirstOrDefault(converter => converter.Id == "libreoffice");
-                    if (libreOffice?.GetStatus().IsAvailable == true)
-                        return new(PresetUse.Usable, null);
-                    var libreOfficePackage = _packages.FirstOrDefault(item => !item.IsInstalled
-                        && item.Package.ConverterIds.Contains("libreoffice"));
-                    return libreOfficePackage is not null
-                        ? new(PresetUse.NeedsPackage, _loc.Format("engine.reason.needs_package", libreOfficePackage.Name))
-                        : new(PresetUse.Unusable, _loc["error.no_route"]);
-                }
-                return new(PresetUse.Unusable, _loc["error.unsupported_source"]);
+                // The studio's renderer is gone (SpreadsheetPrintService is a stub for now), so
+                // the preset stays in the library but cannot run yet.
+                return new(PresetUse.Unusable,
+                    _loc[formats.Count > 0 && formats.All(format => format.Id == "xlsx")
+                        ? "error.no_route" : "error.unsupported_source"]);
             }
             if (preset.Id.StartsWith("tool-pdf-", StringComparison.Ordinal))
                 return formats.Count > 0 && formats.All(f => f.Id == "pdf")
@@ -211,14 +167,6 @@ public sealed class PresetAvailability
             if (preset.IsCropTool && formats.Count > 0 && formats.All(f => WritableSingleFrameRasterFormats.Contains(f.Id)))
                 return new(PresetUse.Usable, null);
             return new(PresetUse.Unusable, _loc["error.unsupported_source"]);
-        }
-
-        // "Compress into one archive" packs the files as they are, so any file works, even of an unknown type.
-        if (preset.PacksIntoOneArchive)
-        {
-            var archive = FormatRegistry.Get(preset.TargetFormat).Id;
-            return _catalog.All.OfType<IFileCombiner>().Any(c => c.CanCombineInto(archive))
-                ? new(PresetUse.Usable, null) : new(PresetUse.Unusable, _loc["error.no_route"]);
         }
 
         if (formats.Count == 0)
@@ -230,22 +178,6 @@ public sealed class PresetAvailability
             formats = [.. formats.Where(f => f.Category == FormatCategory.Image)];
             if (formats.Count == 0)
                 return new(PresetUse.Unusable, _loc["error.images_only"]);
-        }
-
-        // "Crop video" cuts the frame of a video: a picture or a song has none to cut.
-        if (preset.CropsVideo)
-        {
-            formats = [.. formats.Where(f => f.Category == FormatCategory.Video)];
-            if (formats.Count == 0)
-                return new(PresetUse.Unusable, _loc["error.unsupported_source"]);
-        }
-
-        // "Same format as the audio" (#1490) copies a video's sound: a picture or a song has no video to take it from.
-        if (preset.TargetFormat == BuiltInData.SameAsAudio)
-        {
-            formats = [.. formats.Where(f => f.Category == FormatCategory.Video)];
-            if (formats.Count == 0)
-                return new(PresetUse.Unusable, _loc["error.unsupported_source"]);
         }
 
         // "Trim transparent borders" on JPG and other formats without transparency would only re-encode them.
@@ -285,28 +217,7 @@ public sealed class PresetAvailability
                 : new(PresetUse.Unusable, _loc["error.no_route"]);
         }
 
-        // "Caption": Whisper transcribes speech in video and audio into SRT subtitles.
-        if (formats.Any(f => preset.CaptionsVideo(f.Id)))
-        {
-            // A DVD folder's IFO is a video, but no engine transcribes a disc (its route to SRT is its own subtitles, read
-            // with OCR): refused like a disc image, not offered a caption engine to install.
-            var mediaFiles = formats.Where(f => (f.Category == FormatCategory.Video || f.IsSound) && !DvdVideoIso.IsFormat(f.Id)).ToList();
-            if (mediaFiles.Count == 0)
-                return new(PresetUse.Unusable, _loc["error.unsupported_source"]);
-            bool CanCaption(RoutePlanner planner) => mediaFiles.Any(f =>
-                planner.CanConvert(f.Id, preset.TargetFormat, caption: true)
-                || EnvelopeInnerFormats(f.Id).Any(inner =>
-                    planner.CanConvert(f.Id, inner) && planner.CanConvert(inner, preset.TargetFormat, caption: true)));
-            if (CanCaption(installedPlanner()))
-                return new(PresetUse.Usable, null);
-            return packageEnabling(CanCaption) is { } needed
-                ? new(PresetUse.NeedsPackage, _loc.Format("engine.reason.needs_package", needed.Name))
-                : new(PresetUse.Unusable, _loc["error.no_route"]);
-        }
-
-        // "Merge videos" / "Merge audio" / "Video from images": FFmpeg joins the files, so a route into the target (or,
-        // for pictures, into PNG and from PNG into a video) says whether it is installed.
-        // "Translate": Ollama / Translator translates documents and e-books.
+        // "Translate": the translator translates documents.
         if (preset.Translate.Enabled)
         {
             var docFiles = formats.Where(f => preset.TranslatesDocument(f.Id)
@@ -329,35 +240,8 @@ public sealed class PresetAvailability
                 : new(PresetUse.Unusable, _loc["error.no_route"]);
         }
 
-        if (preset.EncodesFrameSequence)
-        {
-            bool CanEncodeSequence(RoutePlanner planner) => planner.Includes("ffmpeg") && formats.Any(f =>
-                f.Category is FormatCategory.Image or FormatCategory.Vector
-                && (f.Id == "png" || planner.CanConvert(f.Id, "png")));
-            if (CanEncodeSequence(installedPlanner()))
-                return new(PresetUse.Usable, null);
-            return packageEnabling(CanEncodeSequence) is { } encoder
-                ? new(PresetUse.NeedsPackage, _loc.Format("engine.reason.needs_package", encoder.Name))
-                : new(PresetUse.Unusable, _loc["error.no_route"]);
-        }
-
-        if (preset.JoinsIntoOneMedia)
-        {
-            var target = preset.TargetFormat;
-            bool Joinable(RoutePlanner planner) => formats.Any(f => preset.Media.Slideshow
-                ? f.Category is FormatCategory.Image or FormatCategory.Vector
-                  && (f.Id == "png" || planner.CanConvert(f.Id, "png")) && planner.CanConvert("png", target)
-                : (f.Category == FormatCategory.Video && !IsEnvelope(f.Id) || f.IsSound && target == "m4a")
-                  && planner.CanConvert(f.Id, target));
-            if (Joinable(installedPlanner()))
-                return new(PresetUse.Usable, null);
-            return packageEnabling(Joinable) is { } joiner
-                ? new(PresetUse.NeedsPackage, _loc.Format("engine.reason.needs_package", joiner.Name))
-                : new(PresetUse.Unusable, _loc["error.no_route"]);
-        }
-
-        // PDF/A of PDFs is Ghostscript's (the job queue's IPdfArchiver): without it they would only be copied. Other files
-        // may get it from LibreOffice, or are converted with a notice that the PDF isn't PDF/A.
+        // PDF/A of PDFs needs a PDF archiver (Ghostscript, not registered as a converter in Juanvert): without
+        // one they would only be copied. Other files are converted with a notice that the PDF isn't PDF/A.
         static bool Archives(RoutePlanner planner) => planner.Includes("ghostscript");
         if (preset.TargetFormat == "pdf" && preset.Document.PdfA && formats.All(f => f.Id == "pdf") && !Archives(installedPlanner()))
         {
@@ -368,10 +252,8 @@ public sealed class PresetAvailability
 
         var merge = preset.Pdf.MergeIntoSingle && preset.TargetFormat == "pdf";
         var turns = preset.Image.TurnsOrMirrors;
-        // The sound's own format is known only from the file: FFmpeg's video → MKA stands for every one of them.
-        string TargetForId(string formatId) => preset.TargetFormat == BuiltInData.SameAsAudio ? "mka"
-            : preset.TargetFormat != BuiltInData.SameAsSource ? preset.TargetFormat
-            : preset.CropsVideo ? VideoCrop.TargetFor(formatId) : formatId;
+        string TargetForId(string formatId) => preset.TargetFormat != BuiltInData.SameAsSource
+            ? preset.TargetFormat : formatId;
         var copiesUnturned = false;
         bool CanConvertOne(RoutePlanner planner, string fromId)
         {
@@ -380,18 +262,15 @@ public sealed class PresetAvailability
             if (preset.TargetFormat == "pdf" && preset.Image.CleanScan != CleanScanMode.Off
                 && FormatRegistry.FindById(fromId)?.Category != FormatCategory.Image)
                 return false;
-            if (merge && fromId == "pdf" && !turns && !preset.RecognizesTextOf(fromId))
+            if (merge && fromId == "pdf" && !turns)
                 return true; // merged as it is
-            var frames = preset.SavesFramesOf(fromId);
-            var motion = preset.ExtractsMotionOf(fromId);
-            var live = preset.MakesLivePhotoOf(fromId);
-            // A clean scan of a picture is made without Tesseract too, only without its text (#1512).
-            var ocr = preset.RecognizesTextOf(fromId) && (preset.Image.CleanScan == CleanScanMode.Off || fromId == "pdf");
+            // OCR is out of scope (Fase 1): a route never counts on text recognition, a clean scan is made without its text.
+            var ocr = false;
             var translate = preset.TranslatesDocument(fromId);
             if (!turns)
-                return planner.CanConvert(fromId, target, frames, motionPhoto: motion, livePhoto: live, ocr: ocr, translate: translate);
-            // Rotate / flip: a route only counts when an engine on it turns images (not a PDF or a video copied).
-            if (planner.Plan(fromId, target, frames, motionPhoto: motion, livePhoto: live, ocr: ocr, translate: translate) is not { } route)
+                return planner.CanConvert(fromId, target, ocr: ocr, translate: translate);
+            // Rotate / flip: a route only counts when an engine on it turns images (not a PDF copied as it is).
+            if (planner.Plan(fromId, target, ocr: ocr, translate: translate) is not { } route)
                 return false;
             if (route.FirstTransformStep() >= 0)
                 return true;
@@ -412,14 +291,11 @@ public sealed class PresetAvailability
             ? new(PresetUse.NeedsPackage, _loc.Format("engine.reason.needs_package", package.Name))
             // A JSON on "JSON": nothing is missing, there is only nothing to do (#2257). A preset that does more than convert
             // (Clean scan, Half size) has something to do, and no engine for it.
-            : formats.All(f => f.Id == preset.TargetFormat && !preset.RecognizesTextOf(f.Id) && !preset.TranslatesDocument(f.Id))
+            : formats.All(f => f.Id == preset.TargetFormat && !preset.TranslatesDocument(f.Id))
               && !preset.Image.EditsPicture
                 ? new(PresetUse.Unusable, _loc.Format("error.already_format", formats[0].DisplayName))
                 : new(PresetUse.Unusable, _loc["error.no_route"]);
     }
-
-    private bool IsEnvelope(string formatId) =>
-        _catalog.All.OfType<IEnvelopeOpener>().Any(opener => opener.Opens(formatId));
 
     // The formats an envelope such as .wbk, .bak or .m3u8 may hold, so a preset counts as usable when the format inside can
     // reach its target. Signed .p7m already declares an edge to every format and is left as it was.

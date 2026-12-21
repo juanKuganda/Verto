@@ -56,28 +56,18 @@ public static class AppHost
             sp.GetRequiredService<ConverterCatalog>(),
             EngineRegistry.FindPdfMerger(sp.GetRequiredService<IReadOnlyList<IConverter>>()),
             sp.GetRequiredService<ILogger<JobQueue>>(),
-            EngineRegistry.FindFileCombiner(sp.GetRequiredService<IReadOnlyList<IConverter>>()),
             EngineRegistry.FindTiffMerger(sp.GetRequiredService<IReadOnlyList<IConverter>>()),
-            EngineRegistry.FindMediaJoiner(sp.GetRequiredService<IReadOnlyList<IConverter>>()),
             sp.GetRequiredService<IPlatformServices>().MoveToTrash,
             sp.GetRequiredService<ImageMemoryGate>()));
 
         // Files dragged from a browser with only an address are downloaded without the browser's cookies.
-        services.AddSingleton(_ => new WebDownloader(userAgent: $"Filee/{typeof(AppHost).Assembly.GetName().Version?.ToString(3)}"));
+        services.AddSingleton(_ => new WebDownloader(userAgent: $"Verto/{typeof(AppHost).Assembly.GetName().Version?.ToString(3)}"));
         services.AddSingleton<EngineDownloadService>();
         services.AddSingleton<PresetAvailability>();
         services.AddSingleton<RadialViewModel>();
         services.AddSingleton<ConversionService>();
-        // "Mark this frame": the frames on their way to Annotate, deleted once marked (and when Filee quits); the
-        // folders their copies went to, remembered for Cut a clip's tray; an earlier copy of a frame marked again to
-        // the Trash.
-        services.AddSingleton(sp => new MarkedFrames(JobQueue.DefaultWorkRoot, sp.GetRequiredService<JobQueue>(),
-            sp.GetRequiredService<UserDataStore>().Directory, sp.GetRequiredService<IPlatformServices>().MoveToTrash,
-            sp.GetService<ILogger<MarkedFrames>>()));
         services.AddSingleton<SpreadsheetPrintService>();
         services.AddSingleton<WatchFolderService>();
-        services.AddSingleton<Filee.App.Services.Connect.SharedFolderManager>();
-        services.AddSingleton<Filee.App.Services.Connect.FileeConnectService>();
         services.AddSingleton<TriggerService>();
         services.AddSingleton<RadialController>();
         services.AddSingleton<StagedFiles>();

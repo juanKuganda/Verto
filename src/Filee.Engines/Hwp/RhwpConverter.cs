@@ -3,8 +3,8 @@
 //
 // rhwp draws text one character after the other, left to right, without OpenType shaping: Arabic letters don't join
 // and run the wrong way, Indic vowel signs and conjuncts come out as separate glyphs with dotted circles (issues #185,
-// #202). Its PDF edges are marked Unshaped, so a document with such text (found by ComplexScripts) goes to LibreOffice,
-// or is refused with that reason when LibreOffice is missing. rhwp's width tables cover only ASCII and Latin-1,
+// #202). Its PDF edges are marked Unshaped, so a document with such text (found by ComplexScripts) takes a route
+// without rhwp when one exists, and is refused with that reason when none does. rhwp's width tables cover only ASCII and Latin-1,
 // general punctuation, math, the CJK forms and Hangul, so a letter of any other script — Polish, Turkish, Vietnamese,
 // Greek, Cyrillic, ... — is laid out at a fixed half-em (rhwp#8143): such a document takes a route without rhwp when
 // one exists, and is never refused for it. When rhwp draws it, RhwpInput spaces those letters to their font's width.
@@ -13,7 +13,6 @@ using System.IO.Compression;
 using System.Xml;
 using Filee.Core.Conversion;
 using Filee.Core.Formats;
-using Filee.Engines.Ebooks;
 using Filee.Engines.Hwp.Hwpx;
 using Filee.Engines.Infrastructure;
 using Filee.Engines.Office;
@@ -72,7 +71,7 @@ public sealed class RhwpConverter : IConverter, ITextShapingCheck
     /// The scripts in the source's text that rhwp can't draw: one that needs shaping, and one it draws but has no
     /// widths for — letters outside ASCII and Latin-1 other than the full-width CJK it estimates at an em
     /// (rhwp#8143). Both answers come from one pass. Every format that reaches rhwp through the HWPX writer is
-    /// scanned (DOCX, TXT, Markdown, HTML, PPTX, XLSX, EPUB, HWPX, ...); a binary HWP is not.
+    /// scanned (DOCX, TXT, Markdown, HTML, PPTX, XLSX, HWPX, ...); a binary HWP is not.
     /// </summary>
     public TextScripts ScanScripts(string sourcePath, string sourceFormat)
     {
@@ -128,9 +127,7 @@ public sealed class RhwpConverter : IConverter, ITextShapingCheck
         }
         catch (TimeoutException ex)
         {
-            // E-books reach rhwp through the HWPX writer; calibre makes their PDFs much faster when it is ranked above it.
-            throw new ConversionRefusedException(
-                CalibreConverter.Locate() is null ? "error.rhwp_timeout" : "error.rhwp_timeout_calibre", ex.Message);
+            throw new ConversionRefusedException("error.rhwp_timeout", ex.Message);
         }
 
         return Finish(step, temp, progress);

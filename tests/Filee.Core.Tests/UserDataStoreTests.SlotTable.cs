@@ -40,8 +40,9 @@ public partial class UserDataStoreTests
     [Fact]
     public void Version_29_libraries_with_the_schema_58_fronts_get_the_schema_58_back_faces() => AssertKeptAsBefore("Schema29", import: false);
 
-    // The expected library is built from ProfilesSchema58() and CreatePresets() plus the change of the case, never by
-    // Load, Import or the migrations.
+    // The expected library is built from ProfilesSchema58() and CreatePresets() plus the change of the case, the
+    // Verto prune and, on loading only, the schema 144 AI cut-out slice (see Pruned), never by Load, Import or
+    // the migrations. An import runs no migration, so a bundle keeps its faces as written, pruned only.
     private static void AssertKeptAsBefore(string scenario, bool import)
     {
         using var dir = new TempDir();
@@ -71,11 +72,10 @@ public partial class UserDataStoreTests
         }
         var expected = scenario switch
         {
-            "PdfBefore18" when import => PdfBefore18Imported(),
-            "PdfBefore18" => PdfBefore18Loaded(),
-            "Edited" => Schema58LibraryFor("Edited"),
-            "UserWithoutBack" => UserWithoutBackKept(),
-            _ => Schema58Library(),
+            "PdfBefore18" => PdfBefore18Kept(import),
+            "Edited" => Pruned(Schema58LibraryFor("Edited"), migrated: !import),
+            "UserWithoutBack" => Pruned(UserWithoutBackKept(), migrated: !import),
+            _ => Pruned(Schema58Library(), migrated: !import),
         };
         Assert.Equal(JsonSerializer.Serialize(expected.Profiles, FileeJsonContext.Default.ListToolbarProfile),
             JsonSerializer.Serialize(store.Profiles, FileeJsonContext.Default.ListToolbarProfile));
@@ -128,30 +128,44 @@ public partial class UserDataStoreTests
         return library;
     }
 
-    // Schema 18 swaps the untouched PDF front for PdfDonut and puts "PPTX (slides)" right after "Split pages"; the GIS
-    // migration adds the map donut back, and the back faces are the schema 58 ones.
-    private static PresetBundle PdfBefore18Loaded()
+    // The PDF front before schema 18 stays as it was, minus the slices Verto removed (EPUB, HWPX, HWP); the
+    // PPTX slides preset and the geospatial donut do not come back, on loading or on import.
+    private static PresetBundle PdfBefore18Kept(bool import)
     {
         var library = Schema58Library();
-        var slides = library.Presets.Single(p => p.Id == "pdf-slides");
-        library.Presets.Remove(slides);
-        library.Presets.Insert(library.Presets.FindIndex(p => p.Id == "pdf-split") + 1, slides);
-        return library;
+        library.Profiles.Single(p => p.Id == "pdf").PresetIds = [.. BuiltInData.PdfDonutBefore18];
+        return Pruned(library, migrated: !import);
     }
 
-    // Import runs no migration: the bundle keeps its PDF front and gets the schema 58 back faces. The donut and preset
-    // of the receiving library that the bundle lacks come first.
-    private static PresetBundle PdfBefore18Imported()
+    /// <summary>
+    /// A schema 58 library as Verto keeps it: the built-in donuts outside the scope are pruned, and so is every
+    /// slice that pointed at a removed built-in preset or at a preset the library no longer has. Donuts and presets
+    /// the user made stay, and a back face that was missing comes back as the schema 58 one, pruned the same way.
+    /// Loading an old library (<paramref name="migrated"/>) also runs schema 144: the AI cut-out slice goes on the
+    /// images back face after "Cut out" when that face holds it, the front doesn't, and there is room. The fixture
+    /// presets already hold the AI preset, so only the slice is new here; an import adds neither.
+    /// </summary>
+    private static PresetBundle Pruned(PresetBundle library, bool migrated)
     {
-        var library = Schema58Library();
-        var backs = library.Profiles.ToDictionary(p => p.Id, p => p.BackPresetIds);
-        var bundle = Schema58LibraryFor("PdfBefore18").Profiles;
-        foreach (var profile in bundle)
-            profile.BackPresetIds = backs[profile.Id];
-        var slides = library.Presets.Single(p => p.Id == "pdf-slides");
-        library.Presets.Remove(slides);
-        library.Presets.Insert(0, slides);
-        return new PresetBundle { Profiles = [library.Profiles.Single(p => p.Id == "geo"), .. bundle], Presets = library.Presets };
+        var presetIds = library.Presets.Select(p => p.Id).ToHashSet();
+        var removed = BuiltInData.RemovedBuiltInPresets.Select(p => p.Id).ToHashSet();
+        bool Kept(string id) => presetIds.Contains(id) && !removed.Contains(id);
+        var frozen = BuiltInData.ProfilesSchema58().ToDictionary(p => p.Id);
+        library.Profiles.RemoveAll(p => BuiltInData.OutOfScopeProfileIds.Contains(p.Id) && string.IsNullOrEmpty(p.Name));
+        foreach (var profile in library.Profiles)
+        {
+            profile.PresetIds = profile.PresetIds.Where(Kept).Distinct().Take(ToolbarProfile.MaxSlices).ToList();
+            var back = profile.BackPresetIds
+                ?? (frozen.TryGetValue(profile.Id, out var builtIn) ? builtIn.BackPresetIds ?? [] : []);
+            profile.BackPresetIds = back.Where(Kept).Distinct().Take(ToolbarProfile.MaxSlices).ToList();
+        }
+        foreach (var group in library.Presets.Where(p => p.IsGroup))
+            group.SubPresetIds = group.SubPresetIds.Where(Kept).Distinct().Take(Preset.MaxSubPresets).ToList();
+        if (migrated && library.Profiles.FirstOrDefault(p => p.Id == "images") is { BackPresetIds: { } imagesBack } images
+            && imagesBack.Contains("remove-background") && !imagesBack.Contains("remove-background-ai")
+            && !images.PresetIds.Contains("remove-background-ai") && imagesBack.Count < ToolbarProfile.MaxSlices)
+            imagesBack.Insert(imagesBack.IndexOf("remove-background") + 1, "remove-background-ai");
+        return library;
     }
 
     private static PresetBundle UserWithoutBackKept()

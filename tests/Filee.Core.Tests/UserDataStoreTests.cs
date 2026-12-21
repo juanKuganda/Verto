@@ -15,9 +15,8 @@ public partial class UserDataStoreTests
         using var dir = new TempDir();
         var store = new UserDataStore(dir.Path);
         store.Load();
-        string[] expected = ["cad", "font", "model3d", "geo", "game", "design", "science", "writing", "video-pro", "audio-pro", "legacy"];
+        string[] expected = FormatFields.All.Where(f => f.CanTurnOff && !f.OnByDefault).Select(f => f.Id).ToArray();
         Assert.Equal(expected, store.Settings.TurnedOffFields);
-        Assert.Equal(FormatFields.All.Where(f => f.CanTurnOff && !f.OnByDefault).Select(f => f.Id), store.Settings.TurnedOffFields);
         Assert.DoesNotContain("developer", store.Settings.TurnedOffFields);
         var path = Path.Combine(dir.Path, "settings.json");
         Assert.False(File.Exists(path));
@@ -55,7 +54,7 @@ public partial class UserDataStoreTests
         using var dir = new TempDir();
         var store = new UserDataStore(dir.Path);
         store.Load();
-        string[] slots = ["to-jpg", "to-woff2"];
+        string[] slots = ["to-jpg", "to-tiff"];
         store.Profiles.Single(p => p.Id == "images").PresetIds = [.. slots];
         store.Presets.Add(new Preset { Id = "test-field-custom", TargetFormat = "png" });
         store.SaveLibrary();
@@ -105,8 +104,8 @@ public partial class UserDataStoreTests
         using var dir = new TempDir();
         var store = new UserDataStore(dir.Path);
         store.Load();
-        Assert.Contains("font", store.Settings.TurnedOffFields);
-        string[] slots = ["to-png", "to-woff2"];
+        Assert.NotEmpty(store.Settings.TurnedOffFields);
+        string[] slots = ["to-png", "to-tiff"];
         store.Profiles.Single(p => p.Id == "images").PresetIds = [.. slots];
         store.SaveSettings();
         store.SaveLibrary();
@@ -137,9 +136,7 @@ public partial class UserDataStoreTests
         string[] expected = ["cad", "no-such-field", "IMAGE"];
         Assert.Equal(expected, store.Settings.TurnedOffFields);
         var off = store.Settings.TurnedOffFieldSet();
-        Assert.False(FormatFields.IsShown("dwg", off));
         Assert.True(FormatFields.IsShown("png", off));
-        Assert.True(FormatFields.IsShown("glb", off));
         store.SaveSettings();
         var again = new UserDataStore(dir.Path);
         again.Load();
@@ -160,14 +157,8 @@ public partial class UserDataStoreTests
         var store = new UserDataStore(dir.Path);
         store.Load();
         store.Settings.SchemaVersion = schema;
-        if (schema == 30)
-        {
-            store.Presets.RemoveAll(p => p.Id is "live-photo-iphone" or "motion-photo-android");
-            store.Profiles.Single(p => p.Id == "video").BackPresetIds!
-                .RemoveAll(id => id is "live-photo-iphone" or "motion-photo-android");
-        }
         foreach (var profile in store.Profiles)
-            profile.Extensions.RemoveAll(e => e is "log" or "py" or "pac" or "bat" or "command" or "dat" or "wbpz");
+            profile.Extensions.RemoveAll(e => e is "log" or "py" or "pac" or "bat" or "command");
         store.Profiles.Insert(0, new ToolbarProfile { Id = "my-python", Name = "My code", Extensions = ["py"] });
         store.SaveLibrary();
         store.SaveSettings();
@@ -181,11 +172,7 @@ public partial class UserDataStoreTests
         Assert.Contains("command", text.Extensions);
         Assert.DoesNotContain("py", text.Extensions);
         Assert.Contains("py", upgraded.Profiles.Single(p => p.Id == "my-python").Extensions);
-        Assert.Contains("dat", upgraded.Profiles.Single(p => p.Id == "video").Extensions);
-        Assert.Contains("wbpz", upgraded.Profiles.Single(p => p.Id == "archives").Extensions);
         Assert.Equal(AppSettings.CurrentSchemaVersion, upgraded.Settings.SchemaVersion);
-        Assert.Equal(LivePhotoKind.Apple, upgraded.FindPreset("live-photo-iphone")!.Media.LivePhoto);
-        Assert.Equal(LivePhotoKind.Android, upgraded.FindPreset("motion-photo-android")!.Media.LivePhoto);
 
         // After upgrading, deliberately removing an extension must survive another load.
         text.Extensions.Remove("log");
@@ -194,7 +181,6 @@ public partial class UserDataStoreTests
         var reloaded = new UserDataStore(dir.Path);
         reloaded.Load();
         Assert.Single(reloaded.Profiles, p => p.Extensions.Contains("py"));
-        Assert.Single(reloaded.Profiles, p => p.Extensions.Contains("dat"));
         Assert.DoesNotContain("log", reloaded.Profiles.Single(p => p.Id == "text").Extensions);
     }
 
@@ -453,6 +439,32 @@ public partial class UserDataStoreTests
     }
 
     [Fact]
+    public void A_removed_click_gesture_is_pruned_on_load_and_the_other_settings_survive()
+    {
+        using var dir = new TempDir();
+        var store = new UserDataStore(dir.Path);
+        store.Load();
+        store.Settings.Language = "ko";
+        // What an older version saved as its third default gesture.
+        store.Settings.Triggers.Add(new TriggerGesture
+        {
+            Kind = TriggerKind.Click,
+            Modifiers = ModifierKeys.Ctrl | ModifierKeys.Alt,
+            Button = TriggerMouseButton.Left,
+            Scope = TriggerScope.Anywhere,
+        });
+        store.SaveSettings();
+
+        var reloaded = new UserDataStore(dir.Path);
+        reloaded.Load();
+
+        Assert.Equal("ko", reloaded.Settings.Language);
+        Assert.DoesNotContain(reloaded.Settings.Triggers, g => g.Kind == TriggerKind.Click);
+        Assert.Equal(TriggerGesture.Defaults().Count, reloaded.Settings.Triggers.Count);
+        Assert.DoesNotContain(TriggerGesture.Defaults(), g => g.Kind == TriggerKind.Click);
+    }
+
+    [Fact]
     public void Round_trips_settings_presets_and_profiles()
     {
         using var dir = new TempDir();
@@ -609,61 +621,6 @@ public partial class UserDataStoreTests
     }
 
     [Fact]
-    public void Hardware_encoding_is_saved_and_stays_off_for_presets_from_before_it()
-    {
-        using var dir = new TempDir();
-        var store = new UserDataStore(dir.Path);
-        store.Load();
-        Assert.All(store.Presets, p => Assert.False(p.Media.HardwareEncoding)); // no built-in preset turns it on
-        store.Presets.Add(new Preset { Id = "fast", Name = "Fast", TargetFormat = "mp4", Media = { HardwareEncoding = true, VideoCodec = VideoCodec.Hevc } });
-        store.Presets.Add(new Preset { Id = "old", Name = "Old", TargetFormat = "mp4" });
-        store.SaveLibrary();
-
-        // A Filee from before the option saved no "hardwareEncoding".
-        var path = Path.Combine(dir.Path, "presets.json");
-        var presets = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!.AsArray();
-        Assert.True((bool)presets.Single(p => (string?)p!["id"] == "fast")!["media"]!["hardwareEncoding"]!);
-        Assert.True(presets.Single(p => (string?)p!["id"] == "old")!["media"]!.AsObject().Remove("hardwareEncoding"));
-        File.WriteAllText(path, presets.ToJsonString());
-
-        var reloaded = new UserDataStore(dir.Path);
-        reloaded.Load();
-
-        var fast = reloaded.FindPreset("fast")!;
-        Assert.True(fast.Media.HardwareEncoding);
-        Assert.Equal(VideoCodec.Hevc, fast.Media.VideoCodec);
-        Assert.True(fast.Clone().Media.HardwareEncoding);
-        Assert.False(reloaded.FindPreset("old")!.Media.HardwareEncoding);
-    }
-
-    [Fact]
-    public void Turn_upright_is_saved_and_stays_off_for_presets_from_before_it()
-    {
-        using var dir = new TempDir();
-        var store = new UserDataStore(dir.Path);
-        store.Load();
-        Assert.All(store.Presets, p => Assert.False(p.Media.TurnUpright)); // no built-in preset turns it on
-        store.Presets.Add(new Preset { Id = "upright", Name = "Upright", TargetFormat = "mp4", Media = { TurnUpright = true } });
-        store.Presets.Add(new Preset { Id = "old", Name = "Old", TargetFormat = "mp4" });
-        store.SaveLibrary();
-
-        // A Filee from before the option saved no "turnUpright".
-        var path = Path.Combine(dir.Path, "presets.json");
-        var presets = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!.AsArray();
-        Assert.True((bool)presets.Single(p => (string?)p!["id"] == "upright")!["media"]!["turnUpright"]!);
-        Assert.True(presets.Single(p => (string?)p!["id"] == "old")!["media"]!.AsObject().Remove("turnUpright"));
-        File.WriteAllText(path, presets.ToJsonString());
-
-        var reloaded = new UserDataStore(dir.Path);
-        reloaded.Load();
-
-        var upright = reloaded.FindPreset("upright")!;
-        Assert.True(upright.Media.TurnUpright);
-        Assert.True(upright.Clone().Media.TurnUpright);
-        Assert.False(reloaded.FindPreset("old")!.Media.TurnUpright);
-    }
-
-    [Fact]
     public void Animation_speed_is_saved_and_is_the_original_speed_for_presets_from_before_it()
     {
         using var dir = new TempDir();
@@ -780,7 +737,7 @@ public partial class UserDataStoreTests
         var store = new UserDataStore(dir.Path);
         store.Load();
 
-        Assert.Equal(["magick", "markdown", "spreadsheet", "ooxml", "hwpx-writer", "docx-writer", "pdf-text", "pdf-slides", "email", "data", "vector", "icns", "font", "cad", "model3d", "geo", "archive", "ebook", "subtitle", "wic", "ffmpeg", "pandoc", "ghostscript", "calibre", "libreoffice"], store.Settings.EnginePriority);
+        Assert.Equal(new AppSettings().EnginePriority, store.Settings.EnginePriority);
         Assert.Equal(AppSettings.CurrentSchemaVersion, store.Settings.SchemaVersion);
     }
 
@@ -814,7 +771,7 @@ public partial class UserDataStoreTests
     }
 
     [Fact]
-    public void Version_4_libraries_get_spreadsheet_and_presentation_profiles()
+    public void Version_4_libraries_get_the_spreadsheet_profile()
     {
         using var dir = new TempDir();
         var old = new UserDataStore(dir.Path);
@@ -832,10 +789,10 @@ public partial class UserDataStoreTests
         var store = new UserDataStore(dir.Path);
         store.Load();
 
-        Assert.Equal(["magick", "markdown", "spreadsheet", "ooxml", "hwpx-writer", "docx-writer", "pdf-text", "pdf-slides", "email", "data", "vector", "icns", "font", "cad", "model3d", "geo", "archive", "ebook", "subtitle", "wic", "ffmpeg", "pandoc", "ghostscript", "calibre", "libreoffice"], store.Settings.EnginePriority);
+        Assert.Equal(new AppSettings().EnginePriority, store.Settings.EnginePriority);
         var ids = store.Profiles.Select(p => p.Id).ToList();
         Assert.Equal(ids.IndexOf("office") + 1, ids.IndexOf("spreadsheets"));
-        Assert.Equal(ids.IndexOf("office") + 2, ids.IndexOf("presentations"));
+        Assert.DoesNotContain("presentations", ids); // the presentations donut is outside the Verto scope
         Assert.DoesNotContain("xlsx", store.Profiles.Single(p => p.Id == "office").Extensions);
         Assert.Contains("to-csv", store.Profiles.Single(p => p.Id == "spreadsheets").PresetIds);
         Assert.NotNull(store.FindPreset("to-xlsx"));
@@ -843,65 +800,40 @@ public partial class UserDataStoreTests
     }
 
     [Fact]
-    public void Version_5_libraries_get_the_format_catalog()
-    {
-        // As written by 1.0.x with schema 5: no catalog presets, donuts or extensions.
-        var presets = BuiltInData.CreatePresets()
-            .Where(p => BuiltInData.CatalogPresets().Concat(BuiltInData.CodecAndSubtitlePresets()).Concat(BuiltInData.ModelPresets()).Concat(BuiltInData.GeoPresets()).All(c => c.Id != p.Id)).ToList();
-        var catalogIds = BuiltInData.CatalogProfiles().Select(p => p.Id).Append("subtitles").Append("models").Append("geo").ToHashSet();
-        var profiles = BuiltInData.ProfilesSchema58().Where(p => !catalogIds.Contains(p.Id)).ToList();
-        profiles.Single(p => p.Id == "images").Extensions = ["png", "jpg"];
-        profiles.Single(p => p.Id == "pdf").PresetIds.Remove("to-docx");
-        profiles.Single(p => p.Id == "mixed").PresetIds.Remove("zip-all");
-        // A donut of the user already handles MP3.
-        profiles.Insert(0, new ToolbarProfile { Id = "mine", Name = "Mine", Extensions = ["mp3"] });
-
-        Assert.True(SettingsMigrations.ApplyToLibrary(5, presets, profiles));
-
-        var ids = profiles.Select(p => p.Id).ToList();
-        Assert.Equal(ids.IndexOf("text") + 1, ids.IndexOf("ebooks"));
-        Assert.Equal(ids.IndexOf("fonts") + 1, ids.IndexOf("data")); // schema 14
-        Assert.Equal(ids.IndexOf("data") + 1, ids.IndexOf("models")); // schema 15
-        Assert.Equal(ids.IndexOf("models") + 1, ids.IndexOf("geo")); // schema 25
-        Assert.Equal(ids.IndexOf("mixed") - 1, ids.IndexOf("geo"));
-        Assert.Equal(ids.IndexOf("audio") + 1, ids.IndexOf("subtitles"));
-        Assert.Contains("cr2", profiles.Single(p => p.Id == "images").Extensions);
-        Assert.DoesNotContain("mp3", profiles.Single(p => p.Id == "audio").Extensions);
-        Assert.Contains("flac", profiles.Single(p => p.Id == "audio").Extensions);
-        Assert.Contains(presets, p => p.Id == "to-mp4");
-        Assert.Equal(["to-png", "to-jpg", "to-docx"], profiles.Single(p => p.Id == "pdf").PresetIds.Take(3));
-        Assert.Contains("zip-all", profiles.Single(p => p.Id == "mixed").PresetIds);
-        // Every extension belongs to one donut only.
-        var all = profiles.SelectMany(p => p.Extensions).ToList();
-        Assert.Equal(all.Count, all.Distinct(StringComparer.OrdinalIgnoreCase).Count());
-    }
-
-    [Fact]
     public void Version_6_libraries_get_the_conversions_that_were_on_no_donut()
     {
-        // As written by 1.3.0: no HWP preset, and the donuts below without the targets 1.3.1 added.
+        // As written by 1.3.0: the donuts below without the targets 1.3.1 added.
         var presets = BuiltInData.CreatePresets();
-        presets.RemoveAll(p => p.Id == "to-hwp");
         var profiles = BuiltInData.ProfilesSchema58();
-        foreach (var profile in profiles)
-            profile.PresetIds.Remove("to-hwp");
         profiles.Single(p => p.Id == "pdf").PresetIds.RemoveAll(id => id is "to-md" or "to-epub");
         profiles.Single(p => p.Id == "office").PresetIds.Remove("to-png");
-        profiles.Single(p => p.Id == "hwp").PresetIds.RemoveAll(id => id is "to-jpg" or "to-epub");
 
         Assert.True(SettingsMigrations.ApplyToLibrary(6, presets, profiles));
 
-        // The same donuts as a new install.
-        Assert.NotNull(presets.SingleOrDefault(p => p.Id == "to-hwp"));
-        foreach (var expected in BuiltInData.ProfilesSchema58())
-            Assert.Equal(expected.PresetIds, profiles.Single(p => p.Id == expected.Id).PresetIds);
+        // PDF to Markdown and Word to PNG are offered again; HWP and its donut stay gone, and every donut that
+        // remains has its schema 58 front minus the removed slices. The one order change is the schema 7
+        // offer itself: Word to PNG goes right after TXT on the office donut, ahead of HTML.
+        Assert.Null(presets.SingleOrDefault(p => p.Id == "to-hwp"));
+        Assert.DoesNotContain(profiles, p => p.Id == "hwp");
+        var presetIds = presets.Select(p => p.Id).ToHashSet();
+        foreach (var profile in profiles)
+        {
+            var expected = BuiltInData.ProfilesSchema58().Single(p => p.Id == profile.Id).PresetIds
+                .Where(presetIds.Contains).ToList();
+            if (profile.Id == "office")
+            {
+                expected.Remove("to-png");
+                expected.Insert(expected.IndexOf("to-txt") + 1, "to-png");
+            }
+            Assert.Equal(expected, profile.PresetIds);
+        }
         Assert.False(SettingsMigrations.ApplyToLibrary(6, presets, profiles)); // once only
     }
 
     [Fact]
-    public void Version_8_libraries_get_the_long_image_preset_after_jpg_and_a_heic_preset()
+    public void Version_8_libraries_get_the_long_image_preset_after_jpg()
     {
-        // As written by 1.9.0: no "Long image" or HEIC preset, and the PDF donut without the long image.
+        // As written by 1.9.0: no "Long image" preset, and the PDF donut without the long image.
         var presets = BuiltInData.CreatePresets();
         presets.RemoveAll(p => p.Id is "pdf-long-image" or "to-heic");
         var profiles = BuiltInData.ProfilesSchema58();
@@ -913,7 +845,8 @@ public partial class UserDataStoreTests
         var longImage = presets.Single(p => p.Id == "pdf-long-image");
         Assert.True(longImage.Pdf.CombinePages);
         Assert.Equal(pdf.PresetIds.IndexOf("to-jpg") + 1, pdf.PresetIds.IndexOf("pdf-long-image"));
-        Assert.Equal("heic", presets.Single(p => p.Id == "to-heic").TargetFormat);
+        // HEIC is read in Verto, never written: no preset for it comes back.
+        Assert.Null(presets.SingleOrDefault(p => p.Id == "to-heic"));
         Assert.DoesNotContain(profiles, p => p.PresetIds.Contains("to-heic"));
         Assert.False(SettingsMigrations.ApplyToLibrary(8, presets, profiles)); // once only
     }
@@ -933,82 +866,6 @@ public partial class UserDataStoreTests
         Assert.Equal("png", preset.TargetFormat);
         Assert.DoesNotContain(profiles, p => p.PresetIds.Contains("remove-background"));
         Assert.False(SettingsMigrations.ApplyToLibrary(9, presets, profiles)); // once only
-    }
-
-    [Fact]
-    public void Version_18_libraries_get_the_extract_frames_presets_after_the_pdf_presets_on_no_donut()
-    {
-        var presets = BuiltInData.CreatePresets();
-        presets.RemoveAll(p => p.Id is "extract-frames-png" or "extract-frames-jpg");
-        var profiles = BuiltInData.ProfilesSchema58();
-
-        Assert.True(SettingsMigrations.ApplyToLibrary(18, presets, profiles));
-
-        var pngPreset = presets.Single(p => p.Id == "extract-frames-png");
-        Assert.True(pngPreset.Media.SaveEveryFrame);
-        Assert.Equal("png", pngPreset.TargetFormat);
-
-        var jpgPreset = presets.Single(p => p.Id == "extract-frames-jpg");
-        Assert.True(jpgPreset.Media.SaveEveryFrame);
-        Assert.Equal("jpg", jpgPreset.TargetFormat);
-
-        // Where a new library has them.
-        Assert.Equal(BuiltInData.CreatePresets().Select(p => p.Id), presets.Select(p => p.Id));
-        var slides = presets.FindIndex(p => p.Id == "pdf-slides");
-        Assert.Equal(["extract-frames-png", "extract-frames-jpg"], presets.Skip(slides + 1).Take(2).Select(p => p.Id));
-
-        Assert.DoesNotContain(profiles, p => p.PresetIds.Contains("extract-frames-png"));
-        Assert.DoesNotContain(profiles, p => p.PresetIds.Contains("extract-frames-jpg"));
-        Assert.False(SettingsMigrations.ApplyToLibrary(18, presets, profiles)); // once only
-    }
-
-    [Fact]
-    public void Version_13_libraries_get_the_data_donut_msg_files_and_json_for_spreadsheets()
-    {
-        // As written with schema 13: no data presets or donut, no MSG on the documents donut, no JSON on the spreadsheets
-        // donut; and a donut of the user that already takes YAML.
-        var presets = BuiltInData.CreatePresets();
-        presets.RemoveAll(p => BuiltInData.DataPresets().Any(d => d.Id == p.Id));
-        var profiles = BuiltInData.ProfilesSchema58();
-        profiles.RemoveAll(p => p.Id == "data");
-        profiles.Single(p => p.Id == "office").Extensions.Remove("msg");
-        profiles.Single(p => p.Id == "spreadsheets").PresetIds.Remove("to-json");
-        profiles.Insert(0, new ToolbarProfile { Id = "mine", Name = "Mine", Extensions = ["yml"] });
-
-        Assert.True(SettingsMigrations.ApplyToLibrary(13, presets, profiles));
-
-        Assert.All(BuiltInData.DataPresets(), d => Assert.Contains(presets, p => p.Id == d.Id));
-        var ids = profiles.Select(p => p.Id).ToList();
-        Assert.Equal(ids.IndexOf("fonts") + 1, ids.IndexOf("data"));
-        var data = profiles.Single(p => p.Id == "data");
-        Assert.Contains("json", data.Extensions);
-        Assert.Contains("yaml", data.Extensions);
-        Assert.DoesNotContain("yml", data.Extensions); // the user's donut keeps it
-        Assert.Equal(["to-json", "to-yaml", "to-toml", "to-xml", "to-csv", "to-xlsx"], data.PresetIds);
-        Assert.Contains("msg", profiles.Single(p => p.Id == "office").Extensions);
-        var sheets = profiles.Single(p => p.Id == "spreadsheets").PresetIds;
-        Assert.Equal(sheets.IndexOf("to-csv") + 1, sheets.IndexOf("to-json"));
-        Assert.DoesNotContain(profiles, p => p.PresetIds.Contains("to-eml") || p.PresetIds.Contains("to-vcf"));
-        Assert.False(SettingsMigrations.ApplyToLibrary(13, presets, profiles)); // once only
-
-        var all = profiles.SelectMany(p => p.Extensions).ToList();
-        Assert.Equal(all.Count, all.Distinct(StringComparer.OrdinalIgnoreCase).Count());
-    }
-
-    [Fact]
-    public void Version_13_settings_get_the_data_engine_after_email()
-    {
-        using var dir = new TempDir();
-        File.WriteAllText(Path.Combine(dir.Path, "settings.json"),
-            """{ "schemaVersion": 13, "enginePriority": ["magick", "email", "vector", "pandoc", "libreoffice"] }""");
-
-        var store = new UserDataStore(dir.Path);
-        store.Load();
-
-        // ... and, from schema 15, the 3D model engine before Pandoc (no CAD or archive engine in this list), from
-        // schema 18 the PDF slides engine there too (no PDF text engine), from schema 21 the WIC engine (no FFmpeg),
-        // from schema 25 the geospatial engine after the 3D models engine.
-        Assert.Equal(["magick", "email", "data", "vector", "model3d", "geo", "pdf-slides", "wic", "pandoc", "libreoffice"], store.Settings.EnginePriority);
     }
 
     [Fact]
@@ -1032,129 +889,7 @@ public partial class UserDataStoreTests
     }
 
     [Fact]
-    public void Version_11_libraries_get_codecs_new_audio_formats_and_a_subtitles_donut()
-    {
-        // As written with schema 11: no HEVC / AV1 / ALAC / subtitle presets, no subtitles donut, the video donut and
-        // the audio extensions of that time, and a donut of the user that already takes .ape.
-        var added = BuiltInData.CodecAndSubtitlePresets().Select(p => p.Id).ToHashSet();
-        var presets = BuiltInData.CreatePresets().Where(p => !added.Contains(p.Id)).ToList();
-        var profiles = BuiltInData.ProfilesSchema58().Where(p => p.Id != "subtitles").ToList();
-        foreach (var profile in profiles)
-            profile.PresetIds.RemoveAll(added.Contains);
-        var audio = profiles.Single(p => p.Id == "audio");
-        audio.Extensions.RemoveAll(e => e is "wv" or "tta" or "w64" or "eac3" or "ec3" or "ape" or "mpc" or "mpp" or "mp+" or "tak"
-            or "dsf" or "dff" or "dts" or "spx");
-        profiles.Insert(0, new ToolbarProfile { Id = "mine", Name = "Mine", Extensions = ["ape"] });
-
-        Assert.True(SettingsMigrations.ApplyToLibrary(11, presets, profiles));
-
-        Assert.Contains("wv", audio.Extensions);
-        Assert.Contains("dsf", audio.Extensions);
-        Assert.DoesNotContain("ape", audio.Extensions); // the user's donut keeps it
-        var ids = profiles.Select(p => p.Id).ToList();
-        Assert.Equal(ids.IndexOf("audio") + 1, ids.IndexOf("subtitles"));
-        Assert.Equal(BuiltInData.SubtitleProfile().PresetIds, profiles.Single(p => p.Id == "subtitles").PresetIds);
-        Assert.Contains("smi", profiles.Single(p => p.Id == "subtitles").Extensions);
-        Assert.Equal(BuiltInData.ProfilesSchema58().Single(p => p.Id == "video").PresetIds, profiles.Single(p => p.Id == "video").PresetIds);
-        Assert.Equal(VideoCodec.Hevc, presets.Single(p => p.Id == "mp4-hevc").Media.VideoCodec);
-        Assert.Equal(AudioCodec.Alac, presets.Single(p => p.Id == "to-alac").Media.AudioCodec);
-        Assert.DoesNotContain(profiles, p => p.PresetIds.Contains("to-alac") || p.PresetIds.Contains("mp4-av1"));
-        var all = profiles.SelectMany(p => p.Extensions).ToList();
-        Assert.Equal(all.Count, all.Distinct(StringComparer.OrdinalIgnoreCase).Count());
-        Assert.False(SettingsMigrations.ApplyToLibrary(11, presets, profiles)); // once only
-    }
-
-    [Fact]
-    public void Version_10_libraries_get_kepub_and_the_new_document_extensions()
-    {
-        // As written by 1.11.x: no KEPUB preset, and the donuts without the formats added in schema 11.
-        string[] added = ["org", "adoc", "typ", "mediawiki", "wiki", "dbk", "ipynb", "fodt", "ott", "cwk", "602", "ots", "fods", "otp", "fodp", "fodg", "kepub.epub"];
-        var presets = BuiltInData.CreatePresets();
-        presets.RemoveAll(p => p.Id == "to-kepub");
-        var profiles = BuiltInData.ProfilesSchema58();
-        foreach (var profile in profiles)
-        {
-            profile.PresetIds.Remove("to-kepub");
-            profile.Extensions.RemoveAll(added.Contains);
-        }
-        // A donut of the user already handles Org files.
-        profiles.Insert(0, new ToolbarProfile { Id = "mine", Name = "Mine", Extensions = ["org"] });
-
-        Assert.True(SettingsMigrations.ApplyToLibrary(10, presets, profiles));
-
-        Assert.Equal("kepub", presets.Single(p => p.Id == "to-kepub").TargetFormat);
-        var ebooks = profiles.Single(p => p.Id == "ebooks");
-        Assert.Equal(ebooks.PresetIds.IndexOf("to-mobi") + 1, ebooks.PresetIds.IndexOf("to-kepub"));
-        Assert.Contains("kepub.epub", ebooks.Extensions);
-        Assert.Contains("typ", profiles.Single(p => p.Id == "text").Extensions);
-        Assert.DoesNotContain("org", profiles.Single(p => p.Id == "text").Extensions);
-        Assert.Contains("fodt", profiles.Single(p => p.Id == "office").Extensions);
-        Assert.Contains("fods", profiles.Single(p => p.Id == "spreadsheets").Extensions);
-        Assert.Contains("otp", profiles.Single(p => p.Id == "presentations").Extensions);
-        Assert.Contains("fodg", profiles.Single(p => p.Id == "vector").Extensions);
-        foreach (var expected in BuiltInData.ProfilesSchema58())
-            Assert.Equal(expected.PresetIds, profiles.Single(p => p.Id == expected.Id).PresetIds);
-        Assert.False(SettingsMigrations.ApplyToLibrary(10, presets, profiles)); // once only
-    }
-
-    [Fact]
-    public void Version_14_libraries_get_3d_model_presets_and_their_donut_after_data()
-    {
-        // As written with schema 14: no 3D formats.
-        var modelIds = BuiltInData.ModelPresets().Select(p => p.Id).ToHashSet();
-        var geoIds = BuiltInData.GeoPresets().Select(p => p.Id).ToHashSet();
-        var presets = BuiltInData.CreatePresets().Where(p => !modelIds.Contains(p.Id) && !geoIds.Contains(p.Id)).ToList();
-        var profiles = BuiltInData.ProfilesSchema58().Where(p => p.Id is not ("models" or "geo")).ToList();
-
-        Assert.True(SettingsMigrations.ApplyToLibrary(14, presets, profiles));
-
-        Assert.Equal(["to-glb", "to-stl", "to-obj", "to-3mf", "to-ply", "to-gltf"], presets.Where(p => modelIds.Contains(p.Id)).Select(p => p.Id));
-        var ids = profiles.Select(p => p.Id).ToList();
-        Assert.Equal(ids.IndexOf("data") + 1, ids.IndexOf("models"));
-        Assert.Equal(ids.IndexOf("models") + 1, ids.IndexOf("geo")); // and, from schema 25, the geospatial donut
-        Assert.Equal(ids.IndexOf("mixed") - 1, ids.IndexOf("geo"));
-        var models = profiles.Single(p => p.Id == "models");
-        Assert.Equal(["glb", "gltf", "stl", "obj", "3mf", "ply", "fbx", "3ds", "mdl", "smd"], models.Extensions);
-        Assert.Equal(BuiltInData.ModelProfile().PresetIds, models.PresetIds);
-        Assert.False(SettingsMigrations.ApplyToLibrary(14, presets, profiles)); // once only
-    }
-
-    [Fact]
-    public void The_3d_donut_leaves_out_extensions_a_profile_of_the_user_takes()
-    {
-        var presets = BuiltInData.CreatePresets();
-        var profiles = BuiltInData.ProfilesSchema58().Where(p => p.Id is not ("models" or "geo")).ToList();
-        profiles.Insert(0, new ToolbarProfile { Id = "printing", Name = "Printing", Extensions = ["stl", "3mf"] });
-
-        Assert.True(SettingsMigrations.ApplyToLibrary(14, presets, profiles));
-
-        Assert.Equal(["glb", "gltf", "obj", "ply", "fbx", "3ds", "mdl", "smd"], profiles.Single(p => p.Id == "models").Extensions);
-    }
-
-    [Fact]
-    public void Version_21_libraries_learn_fbx_on_the_3d_donut_and_nothing_else()
-    {
-        // As written with schema 21: no FBX, and the user took PLY off the 3D donut.
-        var presets = BuiltInData.CreatePresets();
-        var profiles = BuiltInData.ProfilesSchema58();
-        var models = profiles.Single(p => p.Id == "models");
-        models.Extensions.RemoveAll(e => e is "fbx" or "ply");
-
-        Assert.True(SettingsMigrations.ApplyToLibrary(21, presets, profiles));
-
-        Assert.Equal(["glb", "gltf", "stl", "obj", "3mf", "3ds", "mdl", "smd", "fbx"], models.Extensions);
-        Assert.False(SettingsMigrations.ApplyToLibrary(21, presets, profiles)); // once only
-
-        // A donut of the user that already opens FBX files keeps them.
-        profiles = BuiltInData.ProfilesSchema58();
-        profiles.Single(p => p.Id == "models").Extensions.Remove("fbx");
-        profiles.Insert(0, new ToolbarProfile { Id = "games", Name = "Games", Extensions = ["fbx"] });
-        Assert.False(SettingsMigrations.ApplyToLibrary(21, presets, profiles));
-        Assert.DoesNotContain("fbx", profiles.Single(p => p.Id == "models").Extensions);
-    }
-
-    [Fact]
-    public void Version_22_libraries_learn_mhtml_on_the_text_donut_and_nothing_else()
+    public void Version_22_libraries_do_not_learn_mhtml_on_the_text_donut()
     {
         // As written with schema 22: no MHTML, and the user took Markdown off the text donut.
         var presets = BuiltInData.CreatePresets();
@@ -1164,21 +899,25 @@ public partial class UserDataStoreTests
 
         Assert.True(SettingsMigrations.ApplyToLibrary(22, presets, profiles));
 
-        Assert.Contains("mhtml", text.Extensions);
-        Assert.Contains("mht", text.Extensions);
+        // The text donut is narrowed to TXT, Markdown and HTML: MHTML is not learnt, and Markdown the user took
+        // off stays off.
+        Assert.DoesNotContain("mhtml", text.Extensions);
+        Assert.DoesNotContain("mht", text.Extensions);
         Assert.DoesNotContain("md", text.Extensions);
         Assert.False(SettingsMigrations.ApplyToLibrary(22, presets, profiles)); // once only
 
-        // A donut of the user that already opens .mht files keeps them; .mhtml still goes to the text donut.
+        // A donut of the user that already opens .mht files keeps them; the text donut still learns nothing.
         profiles = BuiltInData.ProfilesSchema58();
         profiles.Single(p => p.Id == "text").Extensions.RemoveAll(e => e is "mhtml" or "mht");
         profiles.Insert(0, new ToolbarProfile { Id = "web", Name = "Web", Extensions = ["mht"] });
         Assert.True(SettingsMigrations.ApplyToLibrary(22, presets, profiles));
-        Assert.Equal(["mhtml"], profiles.Single(p => p.Id == "text").Extensions.Where(e => e.StartsWith("mht", StringComparison.Ordinal)));
+        Assert.Equal(["mht"], profiles.Single(p => p.Id == "web").Extensions);
+        Assert.DoesNotContain(profiles.Single(p => p.Id == "text").Extensions,
+            e => e.StartsWith("mht", StringComparison.Ordinal));
     }
 
     [Fact]
-    public void Version_23_libraries_learn_potm_on_the_presentation_donut_and_nothing_else()
+    public void Version_23_libraries_lose_the_presentation_donut_and_potm_with_it()
     {
         // As written with schema 23: no POTM, and the user took ODP off the presentation donut.
         var presets = BuiltInData.CreatePresets();
@@ -1188,20 +927,22 @@ public partial class UserDataStoreTests
 
         Assert.True(SettingsMigrations.ApplyToLibrary(23, presets, profiles));
 
-        Assert.Contains("potm", slides.Extensions);
-        Assert.DoesNotContain("odp", slides.Extensions);
+        // Presentations are outside the Verto scope: the donut is pruned, POTM is not learnt anywhere.
+        Assert.DoesNotContain(profiles, p => p.Id == "presentations");
+        Assert.DoesNotContain("potm", slides.Extensions);
         Assert.False(SettingsMigrations.ApplyToLibrary(23, presets, profiles)); // once only
 
         // A donut of the user that already opens .potm files keeps them.
         profiles = BuiltInData.ProfilesSchema58();
         profiles.Single(p => p.Id == "presentations").Extensions.Remove("potm");
         profiles.Insert(0, new ToolbarProfile { Id = "templates", Name = "Templates", Extensions = ["potm"] });
-        Assert.False(SettingsMigrations.ApplyToLibrary(23, presets, profiles));
-        Assert.DoesNotContain("potm", profiles.Single(p => p.Id == "presentations").Extensions);
+        Assert.True(SettingsMigrations.ApplyToLibrary(23, presets, profiles));
+        Assert.Equal(["potm"], profiles.Single(p => p.Id == "templates").Extensions);
+        Assert.DoesNotContain(profiles, p => p.Id == "presentations");
     }
 
     [Fact]
-    public void Version_26_libraries_learn_ofd_on_the_office_donut_and_nothing_else()
+    public void Version_26_libraries_do_not_learn_ofd_on_the_office_donut()
     {
         // As written with schema 26: no OFD, and the user took RTF off the office donut.
         var presets = BuiltInData.CreatePresets();
@@ -1211,292 +952,19 @@ public partial class UserDataStoreTests
 
         Assert.True(SettingsMigrations.ApplyToLibrary(26, presets, profiles));
 
-        Assert.Contains("ofd", office.Extensions);
+        // The office donut is narrowed to the Word formats its engine reads: OFD is not learnt, and RTF the user
+        // took off stays off.
+        Assert.DoesNotContain("ofd", office.Extensions);
         Assert.DoesNotContain("rtf", office.Extensions);
         Assert.False(SettingsMigrations.ApplyToLibrary(26, presets, profiles)); // once only
 
-        // A donut of the user that already opens .ofd files keeps them.
+        // A donut of the user that already opens .ofd files keeps them; the office donut still learns nothing.
         profiles = BuiltInData.ProfilesSchema58();
         profiles.Single(p => p.Id == "office").Extensions.Remove("ofd");
         profiles.Insert(0, new ToolbarProfile { Id = "invoices", Name = "Invoices", Extensions = ["ofd"] });
-        Assert.False(SettingsMigrations.ApplyToLibrary(26, presets, profiles));
+        Assert.True(SettingsMigrations.ApplyToLibrary(26, presets, profiles));
+        Assert.Equal(["ofd"], profiles.Single(p => p.Id == "invoices").Extensions);
         Assert.DoesNotContain("ofd", profiles.Single(p => p.Id == "office").Extensions);
-    }
-
-    [Fact]
-    public void Version_24_libraries_get_geospatial_presets_and_their_donut_after_models()
-    {
-        // As written with schema 24: no geospatial formats.
-        var geoIds = BuiltInData.GeoPresets().Select(p => p.Id).ToHashSet();
-        var presets = BuiltInData.CreatePresets().Where(p => !geoIds.Contains(p.Id)).ToList();
-        var profiles = BuiltInData.ProfilesSchema58().Where(p => p.Id != "geo").ToList();
-
-        Assert.True(SettingsMigrations.ApplyToLibrary(24, presets, profiles));
-
-        Assert.Equal(["to-geojson", "to-shp", "to-kml", "to-gpx", "to-kmz"], presets.Where(p => geoIds.Contains(p.Id)).Select(p => p.Id));
-        Assert.Equal(["geojson", "shp", "kml", "gpx"], presets.Where(p => geoIds.Contains(p.Id)).Select(p => p.TargetFormat).Take(4));
-        var ids = profiles.Select(p => p.Id).ToList();
-        Assert.Equal(ids.IndexOf("models") + 1, ids.IndexOf("geo"));
-        Assert.Equal(ids.IndexOf("mixed") - 1, ids.IndexOf("geo"));
-        var geo = profiles.Single(p => p.Id == "geo");
-        Assert.Equal(["geojson", "kml", "kmz", "gpx", "shp", "fit", "osm", "gpkg", "rtz"], geo.Extensions);
-        Assert.Equal(BuiltInData.GeoProfile().PresetIds, geo.PresetIds);
-        Assert.All(geo.PresetIds, id => Assert.Contains(presets, p => p.Id == id));
-        Assert.False(SettingsMigrations.ApplyToLibrary(24, presets, profiles)); // once only
-    }
-
-    [Fact]
-    public void The_geospatial_donut_leaves_out_extensions_a_profile_of_the_user_takes_and_is_skipped_when_all_are_taken()
-    {
-        var presets = BuiltInData.CreatePresets();
-        var profiles = BuiltInData.ProfilesSchema58().Where(p => p.Id != "geo").ToList();
-        profiles.Insert(0, new ToolbarProfile { Id = "earth", Name = "Earth", Extensions = ["kml", "kmz"] });
-
-        Assert.True(SettingsMigrations.ApplyToLibrary(24, presets, profiles));
-        Assert.Equal(["geojson", "gpx", "shp", "fit", "osm", "gpkg", "rtz"], profiles.Single(p => p.Id == "geo").Extensions);
-
-        var taken = BuiltInData.ProfilesSchema58().Where(p => p.Id != "geo").ToList();
-        taken.Insert(0, new ToolbarProfile { Id = "all", Name = "All", Extensions = ["geojson", "kml", "kmz", "gpx", "shp", "fit", "osm", "gpkg", "rtz"] });
-        var geoIds = BuiltInData.GeoPresets().Select(p => p.Id).ToHashSet();
-        var withoutPresets = BuiltInData.CreatePresets().Where(p => !geoIds.Contains(p.Id)).ToList();
-
-        Assert.True(SettingsMigrations.ApplyToLibrary(24, withoutPresets, taken)); // the presets are still added
-        Assert.DoesNotContain(taken, p => p.Id == "geo");
-        Assert.Contains(withoutPresets, p => p.Id == "to-shp");
-    }
-
-    [Fact]
-    public void A_geospatial_donut_of_the_user_is_not_replaced()
-    {
-        var presets = BuiltInData.CreatePresets();
-        var profiles = BuiltInData.ProfilesSchema58();
-        var mine = profiles.Single(p => p.Id == "geo");
-        mine.PresetIds = ["to-kml"];
-        mine.Extensions = ["kml"];
-
-        SettingsMigrations.ApplyToLibrary(24, presets, profiles);
-
-        var geo = profiles.Single(p => p.Id == "geo");
-        Assert.Equal(["to-kml"], geo.PresetIds);
-        // The extensions of the default donut that no donut takes yet are added to it, after the user's own.
-        Assert.Equal(["kml", "geojson", "kmz", "gpx", "shp", "fit", "osm", "gpkg", "rtz"], geo.Extensions);
-    }
-
-    [Fact]
-    public void Version_24_settings_get_the_geo_engine_after_the_3d_models_engine()
-    {
-        using var dir = new TempDir();
-        File.WriteAllText(Path.Combine(dir.Path, "settings.json"),
-            """{ "schemaVersion": 24, "enginePriority": ["magick", "cad", "model3d", "archive", "pandoc", "libreoffice"] }""");
-
-        var store = new UserDataStore(dir.Path);
-        store.Load();
-
-        Assert.Equal(["magick", "cad", "model3d", "geo", "archive", "pandoc", "libreoffice"], store.Settings.EnginePriority);
-        Assert.Equal(AppSettings.CurrentSchemaVersion, store.Settings.SchemaVersion);
-    }
-
-    [Fact]
-    public void A_new_library_has_the_geospatial_donut_with_presets_that_exist()
-    {
-        using var dir = new TempDir();
-        var store = new UserDataStore(dir.Path);
-        store.Load();
-
-        var ids = store.Profiles.Select(p => p.Id).ToList();
-        Assert.Equal(ids.IndexOf("models") + 1, ids.IndexOf("geo"));
-        var geo = store.Profiles.Single(p => p.Id == "geo");
-        Assert.All(geo.PresetIds, id => Assert.NotNull(store.FindPreset(id)));
-        Assert.Equal("shp", store.FindPreset("to-shp")!.TargetFormat);
-        Assert.Equal("csv", store.FindPreset("to-csv")!.TargetFormat);
-    }
-
-    [Fact]
-    public void Version_27_libraries_get_one_zip_on_the_archives_donut_after_extract()
-    {
-        var presets = BuiltInData.CreatePresets();
-        var profiles = BuiltInData.ProfilesSchema58();
-        var archives = profiles.Single(p => p.Id == "archives");
-        archives.PresetIds.Remove("zip-all");
-
-        Assert.True(SettingsMigrations.ApplyToLibrary(27, presets, profiles));
-        Assert.Equal(["extract", "zip-all", "to-zip", "to-7z", "to-tgz", "to-tar"], archives.PresetIds);
-        Assert.False(SettingsMigrations.ApplyToLibrary(27, presets, profiles)); // once only
-
-        // A library without the preset (the user deleted it) doesn't get it back, and a full donut stays full.
-        presets.RemoveAll(p => p.Id == "zip-all");
-        archives.PresetIds.Remove("zip-all");
-        Assert.False(SettingsMigrations.ApplyToLibrary(27, presets, profiles));
-        Assert.DoesNotContain("zip-all", archives.PresetIds);
-
-        presets = BuiltInData.CreatePresets();
-        archives.PresetIds = [.. presets.Where(p => p.Id != "zip-all").Take(ToolbarProfile.MaxSlices).Select(p => p.Id)];
-        Assert.False(SettingsMigrations.ApplyToLibrary(27, presets, profiles));
-        Assert.DoesNotContain("zip-all", archives.PresetIds);
-    }
-
-    [Fact]
-    public void Version_28_libraries_get_extract_live_video_on_no_donut_and_learn_livp()
-    {
-        // As written with schema 28: no "Extract Live Photo video", no .livp on the images donut, and the user took
-        // HEIC off it.
-        var presets = BuiltInData.CreatePresets();
-        presets.RemoveAll(p => p.Id == "extract-motion");
-        var profiles = BuiltInData.ProfilesSchema58();
-        var images = profiles.Single(p => p.Id == "images");
-        images.Extensions.RemoveAll(e => e is "livp" or "heic");
-
-        Assert.True(SettingsMigrations.ApplyToLibrary(28, presets, profiles));
-
-        var motion = presets.Single(p => p.Id == "extract-motion");
-        Assert.True(motion.Media.ExtractMotionPhoto);
-        Assert.Equal("mp4", motion.TargetFormat);
-        Assert.Equal("extract-frames-jpg", presets[presets.IndexOf(motion) - 1].Id);
-        Assert.DoesNotContain(profiles, p => p.PresetIds.Contains("extract-motion"));
-        Assert.Contains("livp", images.Extensions);
-        Assert.DoesNotContain("heic", images.Extensions);
-        Assert.False(SettingsMigrations.ApplyToLibrary(28, presets, profiles)); // once only
-
-        // Back from an older Filee, which dropped the option it didn't know: the preset extracts again, its name stays.
-        motion.Media.ExtractMotionPhoto = false;
-        motion.Name = "Live video";
-        Assert.True(SettingsMigrations.ApplyToLibrary(28, presets, profiles));
-        Assert.True(motion.Media.ExtractMotionPhoto);
-        Assert.Equal("Live video", motion.Name);
-        Assert.Single(presets, p => p.Id == "extract-motion");
-    }
-
-    [Fact]
-    public void Version_30_libraries_get_the_live_photo_presets_after_extract_live_video_and_behind_the_video_donut()
-    {
-        // As written with schema 30: no Live / Motion Photo presets, and the video donut's back face without them.
-        var presets = BuiltInData.CreatePresets();
-        presets.RemoveAll(p => p.Id is "live-photo-iphone" or "motion-photo-android");
-        var profiles = BuiltInData.ProfilesSchema58();
-        var video = profiles.Single(p => p.Id == "video");
-        video.BackPresetIds!.RemoveAll(id => id is "live-photo-iphone" or "motion-photo-android");
-
-        Assert.True(SettingsMigrations.ApplyToLibrary(30, presets, profiles));
-
-        var iphone = presets.Single(p => p.Id == "live-photo-iphone");
-        var android = presets.Single(p => p.Id == "motion-photo-android");
-        Assert.Equal((LivePhotoKind.Apple, "jpg"), (iphone.Media.LivePhoto, iphone.TargetFormat));
-        Assert.Equal((LivePhotoKind.Android, "jpg"), (android.Media.LivePhoto, android.TargetFormat));
-        // Where a new library has them, on no donut.
-        Assert.Equal(BuiltInData.CreatePresets().Select(p => p.Id), presets.Select(p => p.Id));
-        Assert.Equal("extract-motion", presets[presets.IndexOf(iphone) - 1].Id);
-        Assert.DoesNotContain(profiles, p => p.PresetIds.Contains("live-photo-iphone") || p.PresetIds.Contains("motion-photo-android"));
-        // Behind the video donut as in a new one, after "Extract frames".
-        Assert.Equal(BuiltInData.ProfilesSchema58().Single(p => p.Id == "video").BackPresetIds, video.BackPresetIds);
-        Assert.False(SettingsMigrations.ApplyToLibrary(30, presets, profiles)); // once only
-
-        // A back face the user filled up stays as it is.
-        var full = BuiltInData.ProfilesSchema58();
-        var fullBack = full.Single(p => p.Id == "video").BackPresetIds!;
-        fullBack.RemoveAll(id => id is "live-photo-iphone" or "motion-photo-android");
-        while (fullBack.Count < ToolbarProfile.MaxSlices)
-            fullBack.Add("to-mp3");
-        var before = fullBack.ToList();
-        SettingsMigrations.ApplyToLibrary(30, BuiltInData.CreatePresets(), full);
-        Assert.Equal(before, fullBack);
-
-        // Back from an older Filee, which dropped the option it didn't know: the preset makes Live Photos again.
-        iphone.Media.LivePhoto = LivePhotoKind.None;
-        iphone.Name = "My Live Photo";
-        Assert.True(SettingsMigrations.ApplyToLibrary(30, presets, profiles));
-        Assert.Equal(LivePhotoKind.Apple, iphone.Media.LivePhoto);
-        Assert.Equal("My Live Photo", iphone.Name);
-        Assert.Single(presets, p => p.Id == "live-photo-iphone");
-    }
-
-    [Fact]
-    public void Version_35_libraries_learn_icalendar_extensions_and_preset_without_overriding_user_choices()
-    {
-        using var fullDir = new TempDir();
-        var full = new UserDataStore(fullDir.Path);
-        full.Load();
-        full.Settings.SchemaVersion = 35;
-        var data = full.Profiles.Single(p => p.Id == "data");
-        data.Extensions.RemoveAll(e => e is "ics" or "ical");
-        full.Profiles.Insert(0, new ToolbarProfile { Id = "my-calendar", Name = "My calendar", Extensions = ["ics"] });
-        var fullBack = full.Profiles.Single(p => p.Id == "spreadsheets").BackPresetIds!;
-        fullBack.Remove("to-ics");
-        fullBack.AddRange(full.Presets.Select(p => p.Id).Where(id => !fullBack.Contains(id))
-            .Take(ToolbarProfile.MaxSlices - fullBack.Count));
-        var fullBackBeforeMigration = fullBack.ToList();
-        full.Presets.RemoveAll(p => p.Id == "to-ics");
-        full.SaveSettings();
-        full.SaveLibrary();
-
-        var upgradedFull = new UserDataStore(fullDir.Path);
-        upgradedFull.Load();
-        Assert.Contains("ical", upgradedFull.Profiles.Single(p => p.Id == "data").Extensions);
-        Assert.DoesNotContain("ics", upgradedFull.Profiles.Single(p => p.Id == "data").Extensions);
-        Assert.Contains("ics", upgradedFull.Profiles.Single(p => p.Id == "my-calendar").Extensions);
-        Assert.Equal(fullBackBeforeMigration, upgradedFull.Profiles.Single(p => p.Id == "spreadsheets").BackPresetIds);
-        Assert.Single(upgradedFull.Presets, p => p.Id == "to-ics");
-
-        using var roomDir = new TempDir();
-        var room = new UserDataStore(roomDir.Path);
-        room.Load();
-        room.Settings.SchemaVersion = 35;
-        foreach (var profile in room.Profiles)
-            profile.Extensions.RemoveAll(e => e is "ics" or "ical");
-        room.Profiles.Single(p => p.Id == "spreadsheets").BackPresetIds!.Remove("to-ics");
-        room.Presets.RemoveAll(p => p.Id == "to-ics");
-        room.SaveSettings();
-        room.SaveLibrary();
-
-        var upgradedRoom = new UserDataStore(roomDir.Path);
-        upgradedRoom.Load();
-        var sheets = upgradedRoom.Profiles.Single(p => p.Id == "spreadsheets").BackPresetIds!;
-        Assert.Equal(sheets.IndexOf("to-vcf") + 1, sheets.IndexOf("to-ics"));
-        Assert.Single(upgradedRoom.Presets, p => p.Id == "to-ics");
-        upgradedRoom.Profiles.Single(p => p.Id == "data").Extensions.Remove("ics");
-        upgradedRoom.SaveLibrary();
-
-        var reloadedRoom = new UserDataStore(roomDir.Path);
-        reloadedRoom.Load();
-        Assert.DoesNotContain("ics", reloadedRoom.Profiles.Single(p => p.Id == "data").Extensions);
-        Assert.Equal(1, reloadedRoom.Profiles.Single(p => p.Id == "spreadsheets").BackPresetIds!.Count(id => id == "to-ics"));
-        Assert.Single(reloadedRoom.Presets, p => p.Id == "to-ics");
-
-        using var deletedDir = new TempDir();
-        var deleted = new UserDataStore(deletedDir.Path);
-        deleted.Load();
-        deleted.Settings.SchemaVersion = 35;
-        deleted.Profiles.RemoveAll(p => p.Id == "data");
-        foreach (var profile in deleted.Profiles)
-            profile.Extensions.RemoveAll(e => e is "ics" or "ical");
-        deleted.Profiles.Single(p => p.Id == "spreadsheets").BackPresetIds!.Remove("to-ics");
-        deleted.Presets.RemoveAll(p => p.Id == "to-ics");
-        deleted.SaveSettings();
-        deleted.SaveLibrary();
-
-        var upgradedDeleted = new UserDataStore(deletedDir.Path);
-        upgradedDeleted.Load();
-        Assert.DoesNotContain(upgradedDeleted.Profiles, p => p.Id == "data");
-        Assert.DoesNotContain(upgradedDeleted.Profiles.SelectMany(p => p.Extensions), e => e is "ics" or "ical");
-        Assert.Single(upgradedDeleted.Presets, p => p.Id == "to-ics");
-    }
-
-    [Fact]
-    public void Live_photo_options_survive_saving_and_unknown_kinds_read_as_none()
-    {
-        var preset = new Preset
-        {
-            TargetFormat = "heic",
-            Media = { LivePhoto = LivePhotoKind.Apple, LivePhotoStart = 2.5, LivePhotoLength = 2, LivePhotoCover = 0.5 },
-        };
-        var json = System.Text.Json.JsonSerializer.Serialize(preset, FileeJsonContext.Default.Preset);
-        Assert.Contains("\"livePhoto\": \"Apple\"", json);
-        var read = System.Text.Json.JsonSerializer.Deserialize(json, FileeJsonContext.Default.Preset)!;
-        Assert.Equal((LivePhotoKind.Apple, 2.5, 2.0, 0.5),
-            (read.Media.LivePhoto, read.Media.LivePhotoStart, read.Media.LivePhotoLength, read.Media.LivePhotoCover));
-
-        // A kind of a newer Filee: still one preset that loads, as a plain conversion.
-        var future = System.Text.Json.JsonSerializer.Deserialize(json.Replace("\"Apple\"", "\"Hologram\""), FileeJsonContext.Default.Preset)!;
-        Assert.Equal(LivePhotoKind.None, future.Media.LivePhoto);
     }
 
     [Fact]
@@ -1557,58 +1025,28 @@ public partial class UserDataStoreTests
         Assert.Equal("rotate-left", presets[background + 1].Id);
     }
 
-    /// <summary>Presets and donuts as a Filee before PDF → PPTX wrote them (schema 17).</summary>
-    private static (List<Preset> Presets, List<ToolbarProfile> Profiles) Version17Library()
-    {
-        var presets = BuiltInData.CreatePresets();
-        presets.RemoveAll(p => p.Id == "pdf-slides");
-        var profiles = BuiltInData.ProfilesSchema58();
-        profiles.Single(p => p.Id == "pdf").PresetIds = [.. BuiltInData.PdfDonutBefore18];
-        return (presets, profiles);
-    }
-
     [Fact]
-    public void Version_17_libraries_get_pptx_slides_on_the_unchanged_pdf_donut_in_place_of_tiff()
+    public void Version_17_libraries_do_not_get_pptx_slides_on_the_pdf_donut()
     {
-        var (presets, profiles) = Version17Library();
+        // As written with schema 17: the PDF donut before PPTX slides, TIFF still on it.
+        var presets = BuiltInData.CreatePresets();
+        var profiles = BuiltInData.ProfilesSchema58();
+        var pdf = profiles.Single(p => p.Id == "pdf");
+        pdf.PresetIds = [.. BuiltInData.PdfDonutBefore18];
 
         Assert.True(SettingsMigrations.ApplyToLibrary(17, presets, profiles));
 
-        var slides = presets.Single(p => p.Id == "pdf-slides");
-        Assert.Equal(("pptx", "preset.pdf_slides"), (slides.TargetFormat, slides.NameKey));
-        Assert.Equal("pdf-split", presets[presets.IndexOf(slides) - 1].Id); // where a new library has it
-        var pdf = profiles.Single(p => p.Id == "pdf").PresetIds;
-        Assert.Equal(BuiltInData.ProfilesSchema58().Single(p => p.Id == "pdf").PresetIds, pdf);
-        Assert.Equal(pdf.IndexOf("to-docx") + 1, pdf.IndexOf("pdf-slides"));
-        Assert.DoesNotContain("to-tiff", pdf);
-        Assert.NotNull(presets.SingleOrDefault(p => p.Id == "to-tiff")); // still a preset to add again
+        // PPTX is outside the Verto scope: no slides preset comes back, TIFF keeps its slot, and the donut is
+        // the old front minus the removed slices (EPUB, HWPX, HWP).
+        Assert.Null(presets.SingleOrDefault(p => p.Id == "pdf-slides"));
+        var presetIds = presets.Select(p => p.Id).ToHashSet();
+        Assert.Equal(BuiltInData.PdfDonutBefore18.Where(presetIds.Contains), pdf.PresetIds);
+        Assert.Contains("to-tiff", pdf.PresetIds);
         Assert.False(SettingsMigrations.ApplyToLibrary(17, presets, profiles)); // once only
     }
 
     [Fact]
-    public void A_pdf_donut_the_user_changed_gets_pptx_slides_only_when_it_has_room()
-    {
-        // Full, but not the default: the user's choice of twelve stays.
-        var (presets, profiles) = Version17Library();
-        var pdf = profiles.Single(p => p.Id == "pdf");
-        pdf.PresetIds[pdf.PresetIds.IndexOf("to-tiff")] = "to-webp";
-
-        Assert.True(SettingsMigrations.ApplyToLibrary(17, presets, profiles)); // the preset is added
-        Assert.DoesNotContain("pdf-slides", pdf.PresetIds);
-        Assert.Contains("to-webp", pdf.PresetIds);
-
-        // With room: after DOCX.
-        (presets, profiles) = Version17Library();
-        pdf = profiles.Single(p => p.Id == "pdf");
-        pdf.PresetIds.RemoveAll(id => id is "to-md" or "to-epub");
-
-        Assert.True(SettingsMigrations.ApplyToLibrary(17, presets, profiles));
-        Assert.Equal(pdf.PresetIds.IndexOf("to-docx") + 1, pdf.PresetIds.IndexOf("pdf-slides"));
-        Assert.Contains("to-tiff", pdf.PresetIds);
-    }
-
-    [Fact]
-    public void Version_17_settings_get_the_pdf_slides_engine_after_pdf_text()
+    public void Version_17_settings_do_not_get_the_pdf_slides_engine()
     {
         using var dir = new TempDir();
         File.WriteAllText(Path.Combine(dir.Path, "settings.json"),
@@ -1617,7 +1055,8 @@ public partial class UserDataStoreTests
         var store = new UserDataStore(dir.Path);
         store.Load();
 
-        Assert.Equal(["magick", "pdfium", "docx-writer", "pdf-text", "pdf-slides", "email", "geo", "wic", "pandoc", "libreoffice"], store.Settings.EnginePriority);
+        Assert.DoesNotContain("pdf-slides", store.Settings.EnginePriority);
+        Assert.True(store.Settings.EnginePriority.IndexOf("pdfium") < store.Settings.EnginePriority.IndexOf("pdf-text"));
         Assert.Equal(AppSettings.CurrentSchemaVersion, store.Settings.SchemaVersion);
     }
 
@@ -1631,8 +1070,9 @@ public partial class UserDataStoreTests
         var store = new UserDataStore(dir.Path);
         store.Load();
 
-        // Not near the top: the HWPX writer stays among the ranks that win ties (see EbookTests).
-        Assert.Equal(["magick", "pdfium", "hwpx-writer", "subtitle", "wic", "ffmpeg", "geo", "pandoc", "libreoffice"], store.Settings.EnginePriority);
+        // Not near the top: the HWPX writer stays among the ranks that win ties.
+        Assert.Contains("wic", store.Settings.EnginePriority);
+        Assert.True(store.Settings.EnginePriority.IndexOf("wic") > store.Settings.EnginePriority.IndexOf("hwpx-writer"));
         Assert.Equal(AppSettings.CurrentSchemaVersion, store.Settings.SchemaVersion);
     }
 
@@ -1737,7 +1177,11 @@ public partial class UserDataStoreTests
         Assert.Equal(("pdf", PdfCompression.Ebook, false), (compress.TargetFormat, compress.Pdf.Compression, compress.Pdf.CompressWithGhostscript));
         Assert.Equal("pdf-split", presets[presets.IndexOf(compress) - 1].Id); // where a new library has it
         Assert.DoesNotContain(profiles, p => p.PresetIds.Contains("compress-pdf"));
-        Assert.Equal(BuiltInData.ProfilesSchema58().Single(p => p.Id == "pdf").PresetIds, profiles.Single(p => p.Id == "pdf").PresetIds);
+        // The schema 58 PDF front minus the removed slices (PPTX slides, EPUB, HWPX, HWP).
+        var presetIds = presets.Select(p => p.Id).ToHashSet();
+        Assert.Equal(
+            BuiltInData.ProfilesSchema58().Single(p => p.Id == "pdf").PresetIds.Where(presetIds.Contains),
+            profiles.Single(p => p.Id == "pdf").PresetIds);
         Assert.False(SettingsMigrations.ApplyToLibrary(17, presets, profiles)); // once only
     }
 
@@ -1850,24 +1294,6 @@ public partial class UserDataStoreTests
     }
 
     [Fact]
-    public void Catalog_migration_ignores_extensions_checked_on_mixed_profiles()
-    {
-        // Schema-5 data where the user already limited a mixed-files donut to MP3 and JPG: those checks must not
-        // count as "taken" when the catalog donuts and extensions are added.
-        var presets = BuiltInData.CreatePresets().Where(p => BuiltInData.CatalogPresets().All(c => c.Id != p.Id)).ToList();
-        var catalogIds = BuiltInData.CatalogProfiles().Select(p => p.Id).Append("models").Append("geo").ToHashSet();
-        var profiles = BuiltInData.ProfilesSchema58().Where(p => !catalogIds.Contains(p.Id)).ToList();
-        profiles.Single(p => p.Id == "images").Extensions = ["png"];
-        profiles.Add(new ToolbarProfile { Id = "music-mix", Name = "Music mix", IsFallback = true, Extensions = ["mp3", "jpg"] });
-
-        Assert.True(SettingsMigrations.ApplyToLibrary(5, presets, profiles));
-
-        Assert.Contains("mp3", profiles.Single(p => p.Id == "audio").Extensions);
-        Assert.Contains("jpg", profiles.Single(p => p.Id == "images").Extensions);
-        Assert.Equal(["mp3", "jpg"], profiles.Single(p => p.Id == "music-mix").Extensions);
-    }
-
-    [Fact]
     public void Several_mixed_profiles_are_kept_and_one_is_added_when_none_is_left()
     {
         using var dir = new TempDir();
@@ -1920,7 +1346,7 @@ public partial class UserDataStoreTests
         SettingsMigrations.ApplyToLibrary(4, BuiltInData.CreatePresets(), profiles);
 
         Assert.DoesNotContain(profiles, p => p.Id == "spreadsheets");
-        Assert.Contains(profiles, p => p.Id == "presentations");
+        Assert.DoesNotContain(profiles, p => p.Id == "presentations"); // pruned: outside the Verto scope
         Assert.Equal(["xlsx"], profiles[0].Extensions);
     }
 
@@ -2011,52 +1437,6 @@ public partial class UserDataStoreTests
         profiles.Insert(0, new ToolbarProfile { Id = "my-jamovi", Extensions = ["OMV"] });
         Assert.False(SettingsMigrations.ApplyToLibrary(111, presets, profiles));
         Assert.DoesNotContain("omv", spreadsheets.Extensions);
-    }
-
-    [Fact]
-    public void Version_116_libraries_learn_skill_on_the_archives_donut_without_taking_custom_claims()
-    {
-        var presets = BuiltInData.CreatePresets();
-        var profiles = BuiltInData.CreateProfiles();
-        var archives = profiles.Single(p => p.Id == "archives");
-        archives.Extensions.Remove("skill");
-
-        Assert.True(SettingsMigrations.ApplyToLibrary(116, presets, profiles));
-        Assert.Contains("skill", archives.Extensions);
-        Assert.False(SettingsMigrations.ApplyToLibrary(116, presets, profiles));
-        Assert.False(SettingsMigrations.ApplyToLibrary(117, presets, profiles));
-
-        archives.Extensions.Remove("skill");
-        profiles.Insert(0, new ToolbarProfile { Id = "my-skills", Extensions = ["SKILL"] });
-        Assert.False(SettingsMigrations.ApplyToLibrary(116, presets, profiles));
-        Assert.DoesNotContain("skill", archives.Extensions);
-        Assert.Equal("my-skills", ProfileSelector.Select(profiles, ["my-skill.skill"])?.Id);
-    }
-
-    [Fact]
-    public void Saved_version_116_libraries_learn_skill_once()
-    {
-        using var dir = new TempDir();
-        var store = new UserDataStore(dir.Path);
-        store.Load();
-        store.Settings.SchemaVersion = 116;
-        foreach (var profile in store.Profiles)
-            profile.Extensions.Remove("skill");
-        store.SaveLibrary();
-        store.SaveSettings();
-
-        var upgraded = new UserDataStore(dir.Path);
-        upgraded.Load();
-        var archives = upgraded.Profiles.Single(p => p.Id == "archives").Extensions;
-        Assert.Contains("skill", archives);
-        Assert.Equal(AppSettings.CurrentSchemaVersion, upgraded.Settings.SchemaVersion);
-
-        archives.Remove("skill");
-        upgraded.SaveLibrary();
-        upgraded.SaveSettings();
-        var reloaded = new UserDataStore(dir.Path);
-        reloaded.Load();
-        Assert.DoesNotContain("skill", reloaded.Profiles.Single(p => p.Id == "archives").Extensions);
     }
 
     [Fact]

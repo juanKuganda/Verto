@@ -1,12 +1,10 @@
 // The administrator policy that turns AI off (#1592): the machine's value wins over the user's, and the presets that
 // need AI are hidden while it is on. The registry itself isn't touched: the static is set for the test.
 
-using System.Security.Cryptography;
 using Filee.Core.Formats;
 using Filee.Core.Gallery;
 using Filee.Core.Platform;
 using Filee.Core.Presets;
-using Filee.Core.Settings;
 
 namespace Filee.Core.Tests;
 
@@ -34,14 +32,12 @@ public class AiPolicyTests
         Assert.False(AiPolicy.DisablesAi);
     }
 
-    public static TheoryData<string> AiPresets => ["caption", "upscale", "upscale-tool", "translate"];
+    public static TheoryData<string> AiPresets => ["translate", "remove-background-ai"];
 
     private static Preset Make(string kind) => kind switch
     {
-        "caption" => new() { TargetFormat = "srt", Media = { Caption = true } },
-        "upscale" => new() { TargetFormat = "png", Upscale = { Enabled = true } },
-        "upscale-tool" => new() { TargetFormat = BuiltInData.SameAsSource, Kind = PresetKind.Tool, Tool = Preset.UpscaleTool },
         "translate" => new() { TargetFormat = "docx", Translate = { Enabled = true } },
+        "remove-background-ai" => new() { TargetFormat = "png", Image = { RemoveBackgroundAi = true } },
         _ => throw new ArgumentOutOfRangeException(nameof(kind)),
     };
 
@@ -67,38 +63,30 @@ public class AiPolicyTests
         }
     }
 
-    [Fact]
-    public void The_built_in_upscale_and_translate_presets_count_as_ai()
-    {
-        var ai = BuiltInData.CreatePresets().Where(p => p.UsesAi).Select(p => p.Id).ToList();
-
-        Assert.Contains(BuiltInData.UpscaleId, ai);
-        Assert.Contains("translate", ai);
-        Assert.DoesNotContain("to-png", ai);
-    }
 
     [Fact]
-    public void A_shared_preset_that_needs_ai_is_not_installed_from_the_gallery()
+    public void A_shared_preset_that_needs_ai_is_refused_by_the_local_check_while_the_policy_is_on()
     {
-        using var dir = new TempDir();
-        var store = new UserDataStore(dir.Path);
-        store.Load();
-        var upscale = GalleryFiles.Photo();
-        upscale.Upscale.Enabled = true;
-        var json = GalleryFiles.Bundle(upscale);
-        var sha = Convert.ToHexStringLower(SHA256.HashData(json));
-        GalleryInstallResult Install() => GalleryInstaller.Install(store, json, sha, p => p.Name, p => p.Name);
+        var translate = new Preset
+        {
+            Id = "tr",
+            Name = "To English",
+            TargetFormat = "docx",
+            Translate = { Enabled = true, Model = "llama3.1:8b" },
+        };
+        var json = GalleryFiles.Bundle(translate);
         var before = AiPolicy.DisablesAi;
         try
         {
             AiPolicy.DisablesAi = true;
-            var count = store.Presets.Count;
-            Assert.Equal("install.ai_policy", Assert.Single(Install().Errors).Code);
-            Assert.Equal(count, store.Presets.Count);
+            var refused = SharedBundleCheck.Check(json);
+            Assert.Equal("install.ai_policy", Assert.Single(refused.Errors).Code);
+            Assert.Null(refused.Bundle);
 
             AiPolicy.DisablesAi = false;
-            var allowed = Install();
+            var allowed = SharedBundleCheck.Check(json);
             Assert.True(allowed.Ok, string.Join("; ", allowed.Errors));
+            Assert.NotNull(allowed.Bundle);
         }
         finally
         {

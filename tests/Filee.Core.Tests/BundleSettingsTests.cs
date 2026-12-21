@@ -80,19 +80,18 @@ public class BundleSettingsTests
         var store = Configured(dir);
         store.Settings.Proxy = "http://proxy.local:8080";
         store.Settings.OpenAiServerUrl = "http://192.168.1.5:1234";
-        store.Settings.WhisperExtraArguments = "--evil";
         store.Settings.UiScale = 1.5;
         store.Settings.StartWithSystem = false;
         store.Settings.DefaultOutput.CustomFolder = @"C:\Users\me\Out";
         store.Settings.BrowserDrops.AllowLocalNetwork = true;
-        store.Settings.EngineOwnCopies = new Dictionary<string, string> { ["ffmpeg"] = @"C:\tools\ffmpeg.exe" };
+        store.Settings.EngineOwnCopies = new Dictionary<string, string> { ["ghostscript"] = @"C:\tools\gs.exe" };
         var path = Path.Combine(dir.Path, "bundle.json");
         store.Export(path, BundleParts.Settings);
 
         Assert.Equal(["donut", "enginePriority", "excludedProcesses", "language", "theme", "triggers", "turnedOffFields"],
             SettingsOf(path).Select(p => p.Key).Order().ToArray());
         var text = File.ReadAllText(path);
-        foreach (var secret in new[] { "proxy.local", "192.168.1.5", "--evil", @"C:\\Users\\me\\Out", "ffmpeg.exe", "uiScale" })
+        foreach (var secret in new[] { "proxy.local", "192.168.1.5", "--evil", @"C:\\Users\\me\\Out", "gs.exe", "uiScale" })
             Assert.DoesNotContain(secret, text);
     }
 
@@ -245,17 +244,22 @@ public class BundleSettingsTests
     {
         using var dir = new TempDir();
         var store = NewStore(dir);
-        // Schema 1 knows neither "wic" nor "geo"; loading a settings file of that age adds them.
+        // Schema 1 knows neither "wic" nor the engines the early steps added; loading a settings file of that
+        // age adds them, and the engines Verto removed (Pandoc, LibreOffice, geo) lose their place.
         var path = dir.File("old.json", """{ "settingsSchema": 1, "settings": { "enginePriority": ["magick", "pandoc", "libreoffice"] } }""");
 
         store.Import(path, BundleParts.Settings);
 
-        // The steps put the engines an older Filee lacked in their place (before Pandoc); an engine only added at the
-        // end, for want of a step, would come after LibreOffice.
+        // The steps add the engines an older Filee lacked ("markdown" at schema 4, "wic" at schema 21), the
+        // Verto cleanup drops the removed ones, and engines still missing join at the place a new library
+        // has them instead of the end, so an order naming only "magick" of the live engines ends up exactly
+        // the default order, with "pdfium" second rather than demoted behind "markdown".
         var order = store.Settings.EnginePriority;
-        Assert.Equal("magick", order[0]);
-        Assert.True(order.IndexOf("wic") < order.IndexOf("pandoc"));
-        Assert.True(order.IndexOf("geo") < order.IndexOf("pandoc"));
+        Assert.Equal(new AppSettings().EnginePriority, order);
+        Assert.Contains("wic", order);
+        Assert.DoesNotContain("pandoc", order);
+        Assert.DoesNotContain("libreoffice", order);
+        Assert.DoesNotContain("geo", order);
         Assert.Equal(order.Count, order.Distinct().Count());
     }
 

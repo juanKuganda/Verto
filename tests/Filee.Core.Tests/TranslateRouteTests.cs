@@ -31,30 +31,28 @@ public class TranslateRouteTests
     }
 
     [Fact]
-    public void BuiltIn_translate_preset_has_translate_flag_and_targets_same_as_source()
+    public void BuiltIn_translate_preset_is_gone_in_verto()
     {
-        var preset = BuiltInData.CreatePresets().FirstOrDefault(p => p.Id == "translate");
-        Assert.NotNull(preset);
-        Assert.True(preset.Translate.Enabled);
-        Assert.Equal(BuiltInData.SameAsSource, preset.TargetFormat);
-        Assert.Equal("en", preset.Translate.TargetLanguage);
-        Assert.Equal("{name}_translated", preset.Output.FileNamePattern);
+        // Translation was cut with its engine: no built-in preset, and the id stays on the removed list so the
+        // prune of an old library (schema 143) recognizes the preset an older Filee saved.
+        Assert.Null(BuiltInData.CreatePresets().FirstOrDefault(p => p.Id == "translate"));
+        Assert.Contains(BuiltInData.RemovedBuiltInPresets, p => p.Id == "translate");
     }
 
     [Theory]
-    [InlineData("epub", true)]
-    [InlineData("md", true)]
-    [InlineData("txt", true)]
-    [InlineData("docx", true)]
+    [InlineData("epub", false)]
+    [InlineData("md", false)]
+    [InlineData("txt", false)]
+    [InlineData("docx", false)]
     [InlineData("pdf", false)]
     [InlineData("json", false)]
     [InlineData("yaml", false)]
-    [InlineData("srt", true)]
-    [InlineData("vtt", true)]
+    [InlineData("srt", false)]
+    [InlineData("vtt", false)]
     [InlineData("png", false)]
     [InlineData("mp4", false)]
     [InlineData("zip", false)]
-    public void TranslatesDocument_recognizes_valid_document_ebook_and_text_formats(string format, bool expected)
+    public void TranslatesDocument_is_off_since_translation_was_cut(string format, bool expected)
     {
         var preset = new Preset
         {
@@ -82,13 +80,17 @@ public class TranslateRouteTests
     }
 
     [Fact]
-    public void Fresh_install_profiles_offer_translate_on_back_face()
+    public void Fresh_install_profiles_offer_no_translate_slice()
     {
         var profiles = BuiltInData.CreateProfiles();
-        Assert.Contains("translate", profiles.First(p => p.Id == "ebooks").BackPresetIds!);
-        Assert.Contains("translate", profiles.First(p => p.Id == "text").BackPresetIds!);
-        Assert.Contains("translate", profiles.First(p => p.Id == "office").BackPresetIds!);
-        Assert.DoesNotContain("translate", profiles.First(p => p.Id == "pdf").BackPresetIds!);
-        Assert.DoesNotContain("translate", profiles.First(p => p.Id == "hwp").BackPresetIds!);
+        Assert.All(profiles, profile =>
+        {
+            Assert.DoesNotContain("translate", profile.PresetIds);
+            Assert.DoesNotContain("translate", profile.BackPresetIds ?? []);
+        });
+        // The donuts that used to offer it on their back face: ebooks and hwp are gone, text and office stay.
+        Assert.DoesNotContain(profiles, p => p.Id is "ebooks" or "hwp");
+        Assert.Contains(profiles, p => p.Id == "text");
+        Assert.Contains(profiles, p => p.Id == "office");
     }
 }

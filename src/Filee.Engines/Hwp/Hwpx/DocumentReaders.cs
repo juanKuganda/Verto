@@ -4,12 +4,9 @@
 
 using System.Globalization;
 using System.Text;
-using Filee.Engines.Ebooks;
-using Filee.Engines.Email;
 using Filee.Engines.Hwp.Hwpx.Docx;
 using Filee.Engines.Hwp.Hwpx.Pptx;
 using Filee.Engines.Infrastructure;
-using Filee.Engines.Ofd;
 using Filee.Engines.Office;
 using Filee.Engines.Office.Sheets;
 using Filee.Engines.Pdf;
@@ -47,42 +44,9 @@ internal static class DocumentReaders
         ["ppsx"] = PptxReader.Read,
         ["ppsm"] = PptxReader.Read,
         ["pdf"] = PdfDocumentReader.Read,
-        ["ofd"] = OfdReader.Read,
         // HWP comes here as HWPX, converted by rhwp first (the route planner adds that step).
         ["hwpx"] = HwpxReader.Read,
         ["html"] = HtmlReader.Read,
-        ["mhtml"] = MhtmlArchive.ReadDocument, // the saved page with its pictures, sanitized like an e-mail
-        ["epub"] = EpubReader.Read,
-        ["kepub"] = EpubReader.Read, // a Kobo EPUB: its koboSpan markup is plain spans to the HTML reader
-        ["mobi"] = MobiReader.Read,
-        ["azw3"] = MobiReader.Read,
-        ["azw"] = MobiReader.Read,
-        ["prc"] = MobiReader.Read,
-        ["fb2"] = Fb2Reader.Read,
-        ["htmlz"] = ZippedText.ReadHtmlz,
-        ["txtz"] = ZippedText.ReadTxtz,
-    };
-
-    /// <summary>
-    /// Formats read through Pandoc's JSON AST (PandocAstReader) when Pandoc is installed: format id → Pandoc reader.
-    /// A built-in reader for the same format wins.
-    /// </summary>
-    private static readonly Dictionary<string, string> ThroughPandoc = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["odt"] = "odt",
-        ["rtf"] = "rtf",
-        ["html"] = "html",
-        ["rst"] = "rst",
-        ["tex"] = "latex",
-        ["org"] = "org",
-        ["adoc"] = "asciidoc",
-        ["typ"] = "typst",
-        ["mediawiki"] = "mediawiki",
-        ["dbk"] = "docbook",
-        ["ipynb"] = "ipynb",
-        ["textile"] = "textile",
-        ["man"] = "man",
-        ["opml"] = "opml",
     };
 
     /// <summary>Formats read without any optional engine.</summary>
@@ -94,14 +58,8 @@ internal static class DocumentReaders
     /// </summary>
     public const int PdfPenalty = 6;
 
-    /// <summary>Formats that need Pandoc (those without a built-in reader).</summary>
-    public static IEnumerable<string> PandocFormats => ThroughPandoc.Keys.Where(f => !BuiltIn.ContainsKey(f));
-
-    /// <summary>Every readable format; the Pandoc ones only when Pandoc is available.</summary>
-    public static IEnumerable<string> Formats(bool pandoc) => pandoc ? BuiltInFormats.Concat(PandocFormats) : BuiltInFormats;
-
-    /// <summary>True when <paramref name="format"/> can only be read with Pandoc.</summary>
-    public static bool NeedsPandoc(string format) => !BuiltIn.ContainsKey(format) && ThroughPandoc.ContainsKey(format);
+    /// <summary>Every readable format: the built-in readers only.</summary>
+    public static IEnumerable<string> Formats() => BuiltInFormats;
 
     /// <summary>Reads <paramref name="path"/> (of format <paramref name="format"/>) into the document model.</summary>
     /// <param name="workDirectory">Scratch folder of the job: extracted pictures go into a new folder inside it.</param>
@@ -114,20 +72,7 @@ internal static class DocumentReaders
             return await Task.Run(() => PdfDocumentReader.ReadWithOcrLayer(path, media), cancellationToken);
         if (BuiltIn.TryGetValue(format, out var reader))
             return await Task.Run(() => reader(path, media), cancellationToken);
-        if (ThroughPandoc.TryGetValue(format, out var pandocReader))
-            return await ReadWithPandocAsync(path, pandocReader, workDirectory, media, cancellationToken);
         throw new NotSupportedException($"There is no document reader for {format.ToUpperInvariant()} files.");
-    }
-
-    // ───────────────────────── Pandoc ─────────────────────────
-
-    private static async Task<HDocument> ReadWithPandocAsync(string path, string pandocReader, string workDirectory, string media, CancellationToken cancellationToken)
-    {
-        var pandoc = PandocConverter.Locate() ?? throw new InvalidOperationException("Pandoc was not found.");
-        var input = Path.GetFullPath(path);
-        var ast = await PandocConverter.ReadAstAsync(pandoc, input, pandocReader, media, workDirectory, cancellationToken);
-        var inputFolder = Path.GetDirectoryName(input)!;
-        return PandocAstReader.Read(ast, target => PandocConverter.Picture(target, inputFolder, media));
     }
 
     // ───────────────────────── Plain text ─────────────────────────
@@ -149,7 +94,7 @@ internal static class DocumentReaders
     }
 
     /// <summary>
-    /// Text in whatever encoding its PC used, the way subtitles are read (<see cref="Subtitles.SubtitleEncoding"/>): by
+    /// Text in whatever encoding its PC used, the way subtitles are read (<see cref="SubtitleEncoding"/>): by
     /// its byte order mark, as UTF-8 when it is valid UTF-8, as CP949 when the bytes look Korean or, on Korean Windows,
     /// are valid CP949; else in the PC's own code page (GBK on Chinese Windows, #491; Shift-JIS on Japanese; Windows-1252
     /// on Western). A <c>charset=</c> in the text is content here, not the file's encoding, so it isn't followed.
@@ -158,5 +103,5 @@ internal static class DocumentReaders
 
     /// <summary><see cref="DecodeText(byte[])"/> with the PC's ANSI code page given (for tests).</summary>
     internal static string DecodeText(byte[] bytes, int ansiCodePage) =>
-        Subtitles.SubtitleEncoding.Decode(bytes, ansiCodePage, declaredCharset: false);
+        SubtitleEncoding.Decode(bytes, ansiCodePage, declaredCharset: false);
 }

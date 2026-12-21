@@ -12,13 +12,19 @@ public sealed class PortableModeTests : IDisposable
 {
     private readonly string _root = Directory.CreateTempSubdirectory("filee-portable-tests-").FullName;
     private readonly string? _data = Environment.GetEnvironmentVariable(UserDataStore.DirectoryVariable);
+    private readonly string? _legacyData = Environment.GetEnvironmentVariable(UserDataStore.LegacyDirectoryVariable);
     private readonly string? _cache = Environment.GetEnvironmentVariable("XDG_CACHE_HOME");
 
-    public PortableModeTests() => Environment.SetEnvironmentVariable(UserDataStore.DirectoryVariable, null);
+    public PortableModeTests()
+    {
+        Environment.SetEnvironmentVariable(UserDataStore.DirectoryVariable, null);
+        Environment.SetEnvironmentVariable(UserDataStore.LegacyDirectoryVariable, null);
+    }
 
     public void Dispose()
     {
         Environment.SetEnvironmentVariable(UserDataStore.DirectoryVariable, _data);
+        Environment.SetEnvironmentVariable(UserDataStore.LegacyDirectoryVariable, _legacyData);
         Environment.SetEnvironmentVariable("XDG_CACHE_HOME", _cache);
         Directory.Delete(_root, true);
     }
@@ -38,17 +44,28 @@ public sealed class PortableModeTests : IDisposable
         Assert.Null(PortableMode.Initialize(_root));
         Assert.False(PortableMode.IsEnabled);
         Assert.Null(Environment.GetEnvironmentVariable(UserDataStore.DirectoryVariable));
-        Assert.False(Directory.Exists(Path.Combine(_root, "data")));
+        Assert.False(Directory.Exists(Path.Combine(_root, AppIdentity.PortableDataFolderName)));
     }
 
     [Fact]
-    public void A_marker_selects_data_beside_the_application_and_cleans_its_probe()
+    public void A_marker_selects_verto_data_beside_the_application_and_cleans_its_probe()
     {
         Mark();
         using var portable = PortableMode.Initialize(_root);
         Assert.True(PortableMode.IsEnabled);
-        Assert.Equal(Path.Combine(_root, "data"), UserDataStore.DefaultDirectory);
+        Assert.Equal(Path.Combine(_root, AppIdentity.PortableDataFolderName), UserDataStore.DefaultDirectory);
         Assert.Empty(Directory.GetFiles(UserDataStore.DefaultDirectory));
+    }
+
+    [Fact]
+    public void A_legacy_filee_marker_still_uses_verto_data_not_filee_data()
+    {
+        Directory.CreateDirectory(_root);
+        File.WriteAllText(Path.Combine(_root, PortableMode.UpstreamMarkerName), "");
+        using var portable = PortableMode.Initialize(_root);
+        Assert.True(PortableMode.IsEnabled);
+        Assert.Equal(Path.Combine(_root, AppIdentity.PortableDataFolderName), UserDataStore.DefaultDirectory);
+        Assert.False(Directory.Exists(Path.Combine(_root, "data")));
     }
 
     [Fact]
@@ -59,7 +76,7 @@ public sealed class PortableModeTests : IDisposable
         Environment.SetEnvironmentVariable(UserDataStore.DirectoryVariable, chosen);
         using var portable = PortableMode.Initialize(_root);
         Assert.Equal(chosen, PortableMode.DataDirectory);
-        Assert.False(Directory.Exists(Path.Combine(_root, "data")));
+        Assert.False(Directory.Exists(Path.Combine(_root, AppIdentity.PortableDataFolderName)));
     }
 
     [Fact]
@@ -68,7 +85,7 @@ public sealed class PortableModeTests : IDisposable
         var executable = Directory.CreateDirectory(Path.Combine(_root, "Filee.app", "Contents", "MacOS")).FullName;
         Assert.Null(PortableMode.Resolve(executable, null));
         Mark();
-        Assert.Equal(Path.Combine(_root, "data"), PortableMode.Resolve(executable, null));
+        Assert.Equal(Path.Combine(_root, AppIdentity.PortableDataFolderName), PortableMode.Resolve(executable, null));
     }
 
     [Fact]
@@ -82,7 +99,7 @@ public sealed class PortableModeTests : IDisposable
     public void An_unwritable_data_path_fails_without_creating_a_fallback()
     {
         Mark();
-        var data = Path.Combine(_root, "data");
+        var data = Path.Combine(_root, AppIdentity.PortableDataFolderName);
         File.WriteAllText(data, "blocks directory creation");
         var error = Assert.Throws<PortableStorageException>(() => PortableMode.Initialize(_root));
         Assert.Equal(data, error.DataDirectory);
@@ -119,7 +136,7 @@ public sealed class PortableModeTests : IDisposable
     public void A_read_only_unix_directory_reports_the_selected_path()
     {
         Assert.SkipWhen(OperatingSystem.IsWindows(), "Unix directory permissions.");
-        var data = Directory.CreateDirectory(Path.Combine(_root, "data")).FullName;
+        var data = Directory.CreateDirectory(Path.Combine(_root, AppIdentity.PortableDataFolderName)).FullName;
         var mode = File.GetUnixFileMode(data);
         try
         {
@@ -148,7 +165,7 @@ public sealed class PortableModeTests : IDisposable
             var store = new UserDataStore(UserDataStore.DefaultDirectory);
             store.Load();
             Assert.Equal("de", store.Settings.Language);
-            Assert.Equal(Path.Combine(moved, "data"), store.Directory);
+            Assert.Equal(Path.Combine(moved, AppIdentity.PortableDataFolderName), store.Directory);
         }
         Assert.False(Directory.Exists(first));
     }
@@ -168,6 +185,42 @@ public sealed class PortableModeTests : IDisposable
         }
         Assert.False(PortableMode.IsEnabled);
         Assert.Equal(_cache, Environment.GetEnvironmentVariable("XDG_CACHE_HOME"));
-        Assert.False(Directory.Exists(Path.Combine(_root, "data", "temp")));
+        Assert.False(Directory.Exists(Path.Combine(_root, AppIdentity.PortableDataFolderName, "temp")));
+    }
+
+    [Fact]
+    public void A_legacy_juanvert_marker_copies_juanvert_data_into_verto_data_once()
+    {
+        var legacy = Directory.CreateDirectory(Path.Combine(_root, AppIdentity.LegacyPortableDataFolderName)).FullName;
+        File.WriteAllText(Path.Combine(legacy, "settings.json"), "{\"language\":\"id\"}");
+        var model = Directory.CreateDirectory(Path.Combine(legacy, "models", "rmbg-1.4")).FullName;
+        File.WriteAllText(Path.Combine(model, "model.onnx"), "weights");
+        File.WriteAllText(Path.Combine(_root, PortableMode.LegacyMarkerName), "");
+        using (PortableMode.Initialize(_root))
+        {
+            Assert.True(PortableMode.IsEnabled);
+            Assert.Equal(Path.Combine(_root, AppIdentity.PortableDataFolderName), UserDataStore.DefaultDirectory);
+            Assert.Equal("{\"language\":\"id\"}",
+                File.ReadAllText(Path.Combine(UserDataStore.DefaultDirectory, "settings.json")));
+            Assert.Equal("weights",
+                File.ReadAllText(Path.Combine(UserDataStore.DefaultDirectory, "models", "rmbg-1.4", "model.onnx")));
+        }
+        // The legacy folder is left in place, and a second start does not copy over newer Verto data.
+        Assert.True(File.Exists(Path.Combine(legacy, "settings.json")));
+        File.WriteAllText(Path.Combine(_root, AppIdentity.PortableDataFolderName, "settings.json"), "newer");
+        using (PortableMode.Initialize(_root))
+            Assert.Equal("newer",
+                File.ReadAllText(Path.Combine(UserDataStore.DefaultDirectory, "settings.json")));
+    }
+
+    [Fact]
+    public void The_legacy_data_variable_still_wins_when_the_new_one_is_unset()
+    {
+        var chosen = Path.Combine(_root, "chosen");
+        Environment.SetEnvironmentVariable(UserDataStore.LegacyDirectoryVariable, chosen);
+        Assert.Equal(chosen, UserDataStore.OverrideDirectory);
+        var newer = Path.Combine(_root, "newer");
+        Environment.SetEnvironmentVariable(UserDataStore.DirectoryVariable, newer);
+        Assert.Equal(newer, UserDataStore.OverrideDirectory);
     }
 }

@@ -1,5 +1,5 @@
-// Runs command line engines (LibreOffice, rhwp, ...) with a timeout, cancellation and captured output. Engines that
-// report their progress while they work (calibre) can be stopped when they go silent instead (see StallWatch).
+// Runs command line engines (rhwp, Ghostscript) with a timeout, cancellation and captured output. Engines that
+// report their progress while they work can be stopped when they go silent instead (see StallWatch).
 
 using System.Diagnostics;
 using System.Runtime.InteropServices;
@@ -73,7 +73,7 @@ public static class ProcessRunner
         };
         foreach (var arg in arguments)
             psi.ArgumentList.Add(arg);
-        psi.Environment.Remove(Translation.AiServer.ApiKeyVariable); // the AI server key is for Filee alone (#1722)
+        psi.Environment.Remove("FILEE_AI_API_KEY"); // a leftover AI server key never reaches a started program
         if (environment is not null)
             foreach (var (key, value) in environment)
                 psi.Environment[key] = value;
@@ -191,7 +191,7 @@ public static class ProcessRunner
         };
         foreach (var arg in arguments)
             psi.ArgumentList.Add(arg);
-        psi.Environment.Remove(Translation.AiServer.ApiKeyVariable); // the AI server key is for Filee alone (#1722)
+        psi.Environment.Remove("FILEE_AI_API_KEY"); // a leftover AI server key never reaches a started program
 
         using var process = new Process { StartInfo = psi };
         using var job = memoryLimit is { } jobLimit && OperatingSystem.IsWindows() ? ProcessJob.TryCreate(jobLimit) : null;

@@ -8,7 +8,6 @@ using Filee.App.ViewModels;
 using Filee.Core.Conversion;
 using Filee.Core.Localization;
 using Filee.Engines.Infrastructure;
-using Filee.Engines.Office;
 using Microsoft.Extensions.Logging;
 
 namespace Filee.App.Services;
@@ -41,11 +40,6 @@ public sealed partial class EnginePackageState : ObservableObject
     public EnginePackage Package { get; }
     public string Name => _loc[$"engines.package.{Package.Id}.name"];
 
-    /// <summary>Whether the package card has a Settings button (LibreOffice: which conversions to PDF it takes over).</summary>
-    public bool HasSettings => Package.Id == "libreoffice";
-
-    /// <summary>Whisper's card has a field for extra whisper-cli arguments.</summary>
-    public bool IsWhisper => Package.Id == "whisper";
     public string Description => _loc[$"engines.package.{Package.Id}.description"];
 
     public string Sizes => EngineDownloads.CanDownload(Package)
@@ -53,9 +47,8 @@ public sealed partial class EnginePackageState : ObservableObject
         : _loc["engines.package.system_required"];
 
     /// <summary>
-    /// How to get an engine Filee doesn't download on this system (FFmpeg and Ghostscript from Homebrew on macOS,
-    /// the distribution's packages on Linux), in the app's language; null when Filee can download it or the engine is
-    /// there already.
+    /// How to get an engine Filee doesn't download on this system, in the app's language; null when Filee can
+    /// download it or the engine is there already.
     /// </summary>
     public string? InstallGuidance
     {
@@ -86,7 +79,7 @@ public sealed partial class EnginePackageState : ObservableObject
         nameof(StatusIsOk), nameof(StatusIsWarn))]
     private bool _isOutdated;
 
-    /// <summary>The version Filee downloads now, e.g. "8.0" for FFmpeg (the package's main component).</summary>
+    /// <summary>The version Filee downloads now, the package's main component.</summary>
     public string? Version => EngineDownloads.Components.TryGetValue(Package.Components[0], out var component) ? component.Version : null;
 
     /// <summary>Filee's download is installed in an older version than the one Filee downloads now.</summary>
@@ -187,7 +180,7 @@ public sealed partial class EnginePackageState : ObservableObject
     /// <summary>
     /// The Engines page offers Filee's download: when the engine is missing, or over a copy on the PC older than the
     /// tested version or whose version can't be told (it may not start at all: a library missing, the wrong
-    /// architecture; an FFmpeg nightly named by date is offered it too). A copy on the PC that is up to date is simply
+    /// architecture). A copy on the PC that is up to date is simply
     /// used; the first-run setup and the installer's choices still go by <see cref="CanInstall"/>.
     /// </summary>
     public bool OffersInstall => CanInstall && (Status != EnginePackageStatus.OwnCopy || IsOlderCopy ||
@@ -199,7 +192,7 @@ public sealed partial class EnginePackageState : ObservableObject
     /// <summary>
     /// Filee's download is used and a copy on the PC could be used instead (<see cref="OtherCopyFolder"/>): its program
     /// starts (<see cref="OtherCopyRuns"/>), and Filee's download is that program alone. A download with more parts
-    /// (Windows: LibreOffice's H2Orestart and Java, Whisper's model, a C++ runtime) would take parts with it that the
+    /// (such as a C++ runtime) would take parts with it that the
     /// copy on the PC doesn't have.
     /// </summary>
     public bool HasOtherCopy => Status == EnginePackageStatus.Installed && OtherCopyFolder is not null &&
@@ -263,7 +256,7 @@ public sealed partial class EnginePackageState : ObservableObject
 
     private static string Joined(params string?[] parts) => string.Join(" · ", parts.Where(p => !string.IsNullOrEmpty(p)));
 
-    /// <summary>A macOS app's program folder as the app itself: "/Applications/calibre.app".</summary>
+    /// <summary>A macOS app's program folder as the app itself: "/Applications/SomeApp.app".</summary>
     internal static string DisplayFolder(string folder)
     {
         var trimmed = folder.TrimEnd('/', '\\');
@@ -312,7 +305,6 @@ public sealed class EngineDownloadService
     private readonly ConverterCatalog _catalog;
     private readonly ILogger<EngineDownloadService> _logger;
     private readonly SemaphoreSlim _oneAtATime = new(1, 1);
-    private int _warmingUp;
 
     /// <summary>Downloads and unpacks one package; tests swap it to hold an install open.</summary>
     internal Func<EnginePackage, IProgress<EngineInstallProgress>, CancellationToken, Task> InstallPackage { get; set; }
@@ -480,8 +472,6 @@ public sealed class EngineDownloadService
             // offered instead, and an update is no longer offered (#867).
             state.Status = StatusOf(state);
             _catalog.Refresh();
-            if (state.Package.ConverterIds.Contains("libreoffice"))
-                WarmUpInBackground(TimeSpan.Zero);
         }
         catch (OperationCanceledException)
         {
@@ -589,38 +579,6 @@ public sealed class EngineDownloadService
         : ex.GetBaseException().Message;
 
     public void Cancel(EnginePackageState state) => state.Cancellation?.Cancel();
-
-    /// <summary>
-    /// Prepares LibreOffice's worker profiles in the background, so the first document conversion is as quick as the
-    /// following ones (LibreOffice's first start with a new profile takes 2-3× longer). One run at a time; does
-    /// nothing when LibreOffice is missing or already prepared.
-    /// </summary>
-    public void WarmUpInBackground(TimeSpan delay)
-    {
-        if (Interlocked.Exchange(ref _warmingUp, 1) == 1)
-            return;
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                await Task.Delay(delay);
-                foreach (var libreOffice in _catalog.All.OfType<LibreOfficeConverter>())
-                {
-                    var prepared = await libreOffice.WarmUpAsync();
-                    if (prepared > 0)
-                        _logger.LogInformation("Prepared {Count} LibreOffice profile(s)", prepared);
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Preparing LibreOffice failed");
-            }
-            finally
-            {
-                Interlocked.Exchange(ref _warmingUp, 0);
-            }
-        });
-    }
 
     /// <summary>
     /// Uses the copy on the PC in <paramref name="folder"/> (the one the user confirmed) instead of Filee's download,

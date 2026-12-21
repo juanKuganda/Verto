@@ -24,6 +24,7 @@ using Filee.App.Controls;
 using Filee.App.Services.Triggers;
 using Filee.App.ViewModels;
 using Filee.App.Views;
+using Filee.Core.Ai;
 using Filee.Core.Conversion;
 using Filee.Core.Formats;
 using Filee.Core.Platform;
@@ -31,7 +32,6 @@ using Filee.Core.Presets;
 using Filee.Core.Profiles;
 using Filee.Core.Settings;
 using Filee.Core.Web;
-using Filee.Engines.Media;
 using Microsoft.Extensions.Logging;
 
 namespace Filee.App.Services;
@@ -89,7 +89,7 @@ public sealed class RadialController(
     public bool IsVisible => _visible;
 
     /// <summary>
-    /// Raised when the donut opens for the user: for files dragged into it, for files in click mode, or for Connect.
+    /// Raised when the donut opens for the user: for files dragged into it or for files in click mode.
     /// A drag gesture that never brings files doesn't count.
     /// </summary>
     public event EventHandler? Opened;
@@ -180,23 +180,6 @@ public sealed class RadialController(
         Opened?.Invoke(this, EventArgs.Empty);
     }
 
-    public void ShowForConnect(int x, int y)
-    {
-        ReleaseProgressToToast();
-        _grace.Cancel();
-        ReplaceWeb(null);
-        _toClipboard = false;
-        var window = EnsureWindow();
-        _dropped = false;
-        _converted = false;
-        viewModel.LoadForConnect();
-        viewModel.FitToThisDonut();
-        window.DonutControl.AllowContextEdit = false;
-        window.DonutControl.PlayOpenAnimation();
-        PlaceAndShow(window, x, y, activate: true);
-        Opened?.Invoke(this, EventArgs.Empty);
-    }
-
     /// <summary>
     /// Adds files of later launches to the donut that is open for earlier ones, without opening it again. False when
     /// there is no such donut (closed, opened for something else, or a conversion took its files): they need their own.
@@ -217,10 +200,10 @@ public sealed class RadialController(
         if (!_visible || viewModel.IsClickMode)
             return;
         // No drag ever entered the donut's window: nothing was dragged (a rubber-band selection), or Windows kept
-        // Explorer's drag out (Filee runs as administrator). Tells "the donut didn't react" reports apart.
+        // Explorer's drag out (Verto runs as administrator). Tells "the donut didn't react" reports apart.
         if (!_dragReachedDonut && Throttle.TryEnter("no-drag-enter", out var held))
             log.LogInformation("Drag gesture ended without a drag entering the donut{Elevation}{Held}",
-                Program.Elevation.ShellCannotReachFilee ? " (Filee runs as administrator: Windows blocks drops from Explorer)" : "",
+                Program.Elevation.ShellCannotReachFilee ? " (Verto runs as administrator: Windows blocks drops from Explorer)" : "",
                 LogThrottle.HeldText(held));
         // Nothing was brought to the donut: the window is invisible but catches clicks, so go right away.
         if (!viewModel.HasFiles && !_window!.DonutControl.IsInProgressMode)
@@ -422,13 +405,6 @@ public sealed class RadialController(
     /// </summary>
     private void Convert(int index, int sub, IReadOnlyList<string> files, WebDrop? web = null)
     {
-        if (viewModel.IsConnectMode || viewModel.PresetAt(index, sub)?.Id == "preset.filee_connect")
-        {
-            KeepKeyboard();
-            Close(animate: false);
-            windows.ShowFileeConnect();
-            return;
-        }
         // Placeholders whose drop is gone (the drag listed files it didn't hand over in the end) can't be converted.
         var orphaned = web is null && files.Any(WebDrop.IsPlaceholder);
         if (viewModel.PresetAt(index, sub) is not { } preset || SourcesFor(preset, files) is not { Count: > 0 } sources || orphaned)
@@ -456,20 +432,12 @@ public sealed class RadialController(
             return;
         }
 
-        // Merged PDFs, joined clips, slideshows, merged pictures and stacked GeoTIFF bands follow the order the user picks.
-        if ((preset.TargetFormat == "pdf" && preset.Pdf.MergeIntoSingle || preset.JoinsIntoOneMedia || preset.JoinsImages || preset.StacksBands) && sources.Count > 1)
+        // Merged PDFs, merged pictures and stacked GeoTIFF bands follow the order the user picks.
+        if ((preset.TargetFormat == "pdf" && preset.Pdf.MergeIntoSingle || preset.JoinsImages || preset.StacksBands) && sources.Count > 1)
         {
             KeepKeyboard(); // for the order window
             Close(animate: false);
             _ = MergeInOrderAsync(sources, preset.Clone(), web, _toClipboard, _keepOrder);
-            return;
-        }
-
-        if (!preset.IsGroup && !preset.IsTool && preset.TargetFormat == "iso" && preset.Archive.AskIsoVolumeLabel)
-        {
-            KeepKeyboard();
-            Close(animate: false);
-            _ = AskIsoLabelsThenConvertAsync(sources, preset, web, _toClipboard, _onJob);
             return;
         }
 
@@ -484,13 +452,15 @@ public sealed class RadialController(
             return;
         }
 
-        // "Choose the DVD title": a window per DVD-Video disc image dropped on a video or audio preset first, for its title
-        // and tracks; the toast shows the jobs, the donut has closed for the window.
-        if (AskedDvd.Asks(preset) && sources.Any(AskedDvd.IsDiscImage))
+        // "Remove background with AI" (Juanvert Fase 3) needs its RMBG-1.4 model: the first time, the
+        // download window asks before anything is downloaded (168 MB, once, offline afterwards); the
+        // donut has closed for the window and the toast shows the conversion. With the model already
+        // here this branch is skipped and the donut's progress ring shows the job as usual.
+        if (preset.Image.RemoveBackgroundAi && !RmbgModel.IsDownloaded)
         {
-            KeepKeyboard(); // for the title window
+            KeepKeyboard(); // for the download window
             Close(animate: false);
-            _ = AskDvdThenConvertAsync(sources, preset, web, _toClipboard, _onJob);
+            _ = DownloadModelThenConvertAsync(sources, preset, web, _toClipboard, _onJob);
             return;
         }
 
@@ -502,21 +472,6 @@ public sealed class RadialController(
             var near = _window?.Position;
             Close(animate: false);
             _ = AskCompressionThenConvertAsync(sources, preset, web, _toClipboard, _onJob, near);
-            return;
-        }
-
-        // "Ask every time" for the ringtone's part (#1291): the "Cut a clip" window opens on the sounds; other files convert
-        // from the start of the preset's part.
-        if (AskedRingtone.Asks(preset) && web is null && sources.Any(AskedRingtone.IsSound))
-        {
-            KeepKeyboard(); // for the clip window
-            var near = _window?.Position;
-            Close(animate: false);
-            var sounds = sources.Where(AskedRingtone.IsSound).ToList();
-            var rest = sources.Where(file => !AskedRingtone.IsSound(file)).ToList();
-            if (rest.Count > 0)
-                conversions.Start(rest, AskedRingtone.Apply(preset, preset.Media.RingtoneStart, preset.Media.RingtoneLength));
-            windows.ShowRingtoneWindow(sounds, preset, near);
             return;
         }
 
@@ -562,15 +517,12 @@ public sealed class RadialController(
         try
         {
             // The queue's order is the one the user already set on the Home page: the chooser only shows for a merge that
-            // has more to pick (the layout of merged pictures, the music of merged videos).
-            var videos = preset is { JoinsIntoOneMedia: true, TargetFormat: "mp4", Media.Slideshow: false };
-            var ordered = keepOrder && !preset.JoinsImages && !videos
+            // has more to pick (the layout of merged pictures).
+            var ordered = keepOrder && !preset.JoinsImages
                 ? files
                 : await windows.ChooseMergeOrderAsync(files, preset, keepOrder);
             if (ordered is not null && preset.JoinsImages)
                 RememberMergeLayout(preset);
-            if (ordered is not null && videos)
-                RememberLoopMusic(preset);
             if (ordered is not null && preset.Output.AskEveryTime && web is null)
                 await AskThenConvertAsync(ordered, preset, toClipboard, null, onJob);
             else if (ordered is not null)
@@ -615,70 +567,6 @@ public sealed class RadialController(
         {
             log.LogWarning(ex, "Could not remember the layout of merged pictures");
         }
-    }
-
-    /// <summary>
-    /// "Merge videos": whether the music repeats, as chosen in the merge order window (<paramref name="chosen"/>, a copy
-    /// of the preset), goes into the preset as saved, as the layout of merged pictures does.
-    /// </summary>
-    private void RememberLoopMusic(Preset chosen)
-    {
-        if (store.FindPreset(chosen.Id) is not { JoinsIntoOneMedia: true } saved || saved.Media.LoopMusic == chosen.Media.LoopMusic)
-            return;
-        saved.Media.LoopMusic = chosen.Media.LoopMusic;
-        try
-        {
-            store.SaveLibrary();
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            log.LogWarning(ex, "Could not remember whether merged videos loop their music");
-        }
-    }
-
-    /// <summary>
-    /// Choose each input's ISO label before queuing any jobs. Browser inputs are saved first, as for other prompts.
-    /// </summary>
-    private async Task AskIsoLabelsThenConvertAsync(IReadOnlyList<string> files, Preset preset, WebDrop? web, bool toClipboard,
-        Action<ConversionJob>? onJob)
-    {
-        try
-        {
-            if (web is not null)
-            {
-                var drop = web;
-                web = null;
-                files = await conversions.SaveBrowserFilesAsync(drop, (placeholder, ex) =>
-                    log.LogWarning(ex, "Saving {File} from a browser for {Preset} failed", Path.GetFileName(placeholder), preset.Id));
-            }
-            var runs = new List<(string File, Preset Preset)>();
-            for (var i = 0; i < files.Count; i++)
-            {
-                if (await windows.AskIsoLabelAsync(files[i], preset, i, files.Count) is not { } label)
-                    return;
-                var running = preset.Clone();
-                running.Archive.IsoVolumeLabel = label;
-                running.Archive.AskIsoVolumeLabel = false;
-                runs.Add((files[i], running));
-            }
-            if (runs.Count == 0) return;
-            // Ask once for the whole batch, before starting any of its jobs.
-            if (preset.Output.AskEveryTime)
-            {
-                var running = store.Settings.WithDefaultOutput(preset);
-                if (await windows.AskSaveLocationAsync(files, running, files.Count == 1) is not { } located)
-                    return;
-                foreach (var run in runs) run.Preset.Output = located.Output.Clone();
-            }
-            foreach (var run in runs)
-                if (conversions.Start([run.File], run.Preset, toClipboard: toClipboard) is { } job)
-                    onJob?.Invoke(job.Job);
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            log.LogError(ex, "Could not convert with the ISO labels chosen");
-        }
-        finally { web?.Dispose(); }
     }
 
     /// <summary>
@@ -739,64 +627,6 @@ public sealed class RadialController(
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             log.LogError(ex, "Could not convert on the pages chosen");
-        }
-        finally
-        {
-            web?.Dispose();
-        }
-    }
-
-    /// <summary>
-    /// "Choose the DVD title": one window per DVD-Video disc image, in the order dropped. Cancelling any of them starts
-    /// nothing. Each disc converts with its own title and tracks; other files dropped with them, and disc images without
-    /// a DVD-Video title (refused by the conversion with its reason), convert as the preset says. Files from a browser are
-    /// saved first: the window reads the disc itself.
-    /// </summary>
-    private async Task AskDvdThenConvertAsync(IReadOnlyList<string> files, Preset preset, WebDrop? web, bool toClipboard,
-        Action<ConversionJob>? onJob)
-    {
-        try
-        {
-            if (web is not null)
-            {
-                var drop = web;
-                web = null; // saving it disposes it
-                files = await conversions.SaveBrowserFilesAsync(drop, (placeholder, ex) =>
-                    log.LogWarning(ex, "Saving {File} from a browser for {Preset} failed", Path.GetFileName(placeholder), preset.Id));
-            }
-            files = DvdVideoFolders.Collapse(files);
-            var discs = new List<(string File, IReadOnlyList<DvdVideoIso.Title> Titles)>();
-            foreach (var file in files.Where(AskedDvd.IsDiscImage))
-            {
-                var titles = await Task.Run(() => DvdVideoIso.TitlesOf(file));
-                if (titles.Count > 0)
-                    discs.Add((file, titles));
-            }
-            var runs = new List<(IReadOnlyList<string> Files, Preset Preset)>();
-            for (var i = 0; i < discs.Count; i++)
-            {
-                if (await windows.AskDvdAsync(discs[i].File, discs[i].Titles, preset, i, discs.Count) is not { } choice)
-                {
-                    log.LogInformation("Choosing the DVD title for {Preset} was cancelled; nothing converts", preset.Id);
-                    return;
-                }
-                runs.Add(([discs[i].File], AskedDvd.Apply(preset, choice)));
-            }
-            var others = files.Where(file => discs.All(d => d.File != file)).ToList();
-            if (others.Count > 0)
-                runs.Insert(0, (others, preset));
-            log.LogInformation("Converting {Count} DVD(s) with preset {Preset} on the titles chosen", discs.Count, preset.Id);
-            foreach (var (runFiles, runPreset) in runs)
-            {
-                if (runPreset.Output.AskEveryTime)
-                    await AskThenConvertAsync(runFiles, runPreset, toClipboard, null, onJob);
-                else if (conversions.Start(runFiles, runPreset, toClipboard: toClipboard) is { } job)
-                    onJob?.Invoke(job.Job);
-            }
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            log.LogError(ex, "Could not convert on the DVD titles chosen");
         }
         finally
         {
@@ -903,14 +733,6 @@ public sealed class RadialController(
                     saved.Image.Quality = chosen.ImageQuality;
                     changed = true;
                     break;
-                case CompressionKind.Video when saved.Media.Quality != chosen.VideoQuality:
-                    saved.Media.Quality = chosen.VideoQuality;
-                    changed = true;
-                    break;
-                case CompressionKind.Audio when saved.Media.AudioBitrateKbps != chosen.AudioBitrateKbps:
-                    saved.Media.AudioBitrateKbps = chosen.AudioBitrateKbps;
-                    changed = true;
-                    break;
                 case CompressionKind.Pdf when saved.Pdf.Compression != chosen.Pdf:
                     saved.Pdf.Compression = chosen.Pdf;
                     changed = true;
@@ -926,6 +748,39 @@ public sealed class RadialController(
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             log.LogWarning(ex, "Could not remember the compression chosen");
+        }
+    }
+
+    /// <summary>
+    /// The first "Remove background with AI" conversion: the model download window first (nothing is
+    /// downloaded without the user's press there), then the save dialog when that asks too, then the
+    /// conversion in the toast. Cancelling or a failed download starts nothing.
+    /// </summary>
+    private async Task DownloadModelThenConvertAsync(IReadOnlyList<string> sources, Preset preset, WebDrop? web,
+        bool toClipboard, Action<ConversionJob>? onJob)
+    {
+        try
+        {
+            if (!await windows.EnsureRmbgModelAsync())
+            {
+                log.LogInformation("The AI model download was not finished; {Preset} converts nothing", preset.Id);
+                web?.Dispose();
+                return;
+            }
+            if (preset.Output.AskEveryTime && (web is null || preset.IsCopyToFolder))
+            {
+                await AskThenConvertAsync(sources, preset, toClipboard, web, onJob);
+                return;
+            }
+            var job = conversions.Start(sources, preset, web: web, toClipboard: toClipboard);
+            if (job is not null)
+                onJob?.Invoke(job.Job);
+            web = null; // the conversion owns the browser drop now
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            log.LogError(ex, "Could not download the AI model or start {Preset}", preset.Id);
+            web?.Dispose();
         }
     }
 
@@ -1003,7 +858,7 @@ public sealed class RadialController(
             windows.ShowRawDevelopWindow(raws, preset, (file, with) => Start([file], with), near);
     }
 
-    /// <summary>A tool (crop, clip) on files from a browser: they are saved first, then it opens on them.</summary>
+    /// <summary>A tool (crop) on files from a browser: they are saved first, then it opens on them.</summary>
     private async Task ShowToolForBrowserFilesAsync(WebDrop web, Filee.Core.Presets.Preset preset, PixelPoint? near)
     {
         var files = await conversions.SaveBrowserFilesAsync(web, (placeholder, ex) =>
@@ -1012,14 +867,9 @@ public sealed class RadialController(
             windows.ShowTool(files, preset, near);
     }
 
-    /// <summary>
-    /// Keeps folders for direct folder actions and combined archives; other presets convert only the files beside them,
-    /// and a DVD in the drive (the disc's root, #1606) as its VIDEO_TS.IFO, like a DVD folder's index dropped.
-    /// </summary>
+    /// <summary>Keeps folders for "Copy to folder"; other presets convert only the files beside them.</summary>
     internal static IReadOnlyList<string> SourcesFor(Preset preset, IReadOnlyList<string> files) =>
-        preset.PacksIntoOneArchive || BuiltInData.AcceptsFolders(preset)
-            ? files
-            : [.. files.Select(path => Directory.Exists(path) ? DvdVideoFolders.DiscIfo(path) : path).OfType<string>()];
+        preset.IsCopyToFolder ? files : [.. files.Where(path => !Directory.Exists(path))];
 
     // ───────── Progress ring ─────────
 
@@ -1109,8 +959,7 @@ public sealed class RadialController(
         _editing = true;
         try
         {
-            if (await windows.EditPresetAsync(preset, _window,
-                folderInput: viewModel.Files.Count > 0 && viewModel.Files.All(Directory.Exists)))
+            if (await windows.EditPresetAsync(preset, _window))
             {
                 store.SaveLibrary();
                 viewModel.Load(viewModel.Files, viewModel.IsClickMode, viewModel.IsBackFace);

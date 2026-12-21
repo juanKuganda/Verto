@@ -1,5 +1,5 @@
-// "filee presets check <folder>": checks one shared preset's folder for the preset gallery (#1530) with the rules the
-// app installs by (SharedPresetFolderCheck), and decodes every picture with SkiaSharp, the library Filee draws and
+// "verto presets check <folder>": checks one shared preset's folder for the preset gallery (#1530) with the rules the
+// app installs by (SharedPresetFolderCheck), and decodes every picture with SkiaSharp, the library Verto draws and
 // converts pictures with. The gallery's CI runs it on each submission and comments what it prints; with --json it
 // gets the problems (code, file, path, message) and what the preset is, for meta.json. It reads no settings and
 // writes nothing.
@@ -39,7 +39,7 @@ internal static class PresetsCheckCommand
             output.WriteLine($"warning ({warning.Severity}): {warning.Message} ({warning.Code}: {string.Join(", ", warning.Presets)})");
         output.WriteLine($"OK: {derived.Presets} preset(s), {derived.Profiles} donut(s). Kinds: {string.Join(", ", derived.Kinds)}. "
             + $"Formats: {(derived.From.Count == 0 ? "any" : string.Join(", ", derived.From))} → {(derived.To.Count == 0 ? "-" : string.Join(", ", derived.To))}. "
-            + $"Needs Filee {derived.MinVersion} or later.");
+            + $"Needs Verto {derived.MinVersion} or later.");
     }
 
     private static void WriteJson(PresetCheckResult result, TextWriter output) => Cli.WriteJsonDocument(output, json =>

@@ -1,12 +1,7 @@
 // A copy of an optional engine the user already has (Settings → Engines → "Use my copy…") is found from the program
 // they picked, wins over Filee's download, and is refused when its folder lacks a program the engine needs.
 
-using System.Runtime.InteropServices;
-using Filee.Engines.Ebooks;
 using Filee.Engines.Infrastructure;
-using Filee.Engines.Media;
-using Filee.Engines.Metadata;
-using Filee.Engines.Office;
 
 namespace Filee.Engines.Tests;
 
@@ -34,20 +29,14 @@ public sealed class OwnCopyTests : IDisposable
     {
         var ffmpeg = Program(Path.Combine("ffmpeg", "bin", EngineEnvironment.ProgramName("ffmpeg.exe")));
         var ffprobe = Program(Path.Combine("ffmpeg", "bin", EngineEnvironment.ProgramName("ffprobe.exe")));
-        var pandoc = Program(Path.Combine("pandoc", EngineEnvironment.ProgramName("pandoc.exe")));
-        var calibre = Program(Path.Combine("Calibre2", EngineEnvironment.ProgramName("calibre.exe")));
-        var convert = Program(Path.Combine("Calibre2", EngineEnvironment.ProgramName("ebook-convert.exe")));
 
         EngineEnvironment.OwnCopies = new Dictionary<string, string>
         {
             ["ffmpeg"] = Path.Combine(_folder, "ffmpeg"), // the folder of an FFmpeg build: its bin\ is found
-            ["pandoc"] = pandoc,
-            ["calibre"] = calibre, // calibre.exe picked: ebook-convert.exe next to it is used
         };
 
-        Assert.Equal((ffmpeg, ffprobe), FfmpegConverter.Locate());
-        Assert.Equal(pandoc, PandocConverter.Locate());
-        Assert.Equal(convert, CalibreConverter.Locate());
+        Assert.Equal(Path.GetDirectoryName(ffmpeg), EngineEnvironment.OwnCopyFolder("ffmpeg"));
+        Assert.Equal(Path.GetDirectoryName(ffprobe), EngineEnvironment.OwnCopyFolder("ffmpeg"));
     }
 
     [Fact]
@@ -58,19 +47,8 @@ public sealed class OwnCopyTests : IDisposable
         Assert.Null(EngineEnvironment.FolderWithPrograms("ffmpeg", ffmpeg));
         EngineEnvironment.OwnCopies = new Dictionary<string, string> { ["ffmpeg"] = ffmpeg };
         Assert.Null(EngineEnvironment.OwnCopyFolder("ffmpeg"));
-        Assert.NotEqual(ffmpeg, FfmpegConverter.Locate()?.Ffmpeg);
     }
 
-    [Fact]
-    public void An_exiftool_script_with_nothing_to_run_it_reports_the_missing_perl()
-    {
-        Assert.SkipWhen(OperatingSystem.IsWindows(), "ExifTool is a program on Windows.");
-        var script = Path.Combine(_folder, "exiftool");
-        File.WriteAllText(script, "#!/no/such/perl\nprint 1;\n");
-        EngineEnvironment.OwnCopies = new Dictionary<string, string> { ["exiftool"] = script };
-
-        Assert.Equal("engine.reason.needs_perl", new ExifToolConverter().GetStatus().ReasonKey);
-    }
 }
 
 /// <summary>Runs alone: while OwnCopies points at fake programs, no other engine test may convert.</summary>
@@ -102,42 +80,14 @@ public sealed class SystemCopyTests : IDisposable
         Assert.Equal(Path.Combine(_folder, EngineEnvironment.ProgramName("ffmpeg.exe")), EngineEnvironment.SystemProgram("ffmpeg", "ffmpeg.exe"));
     }
 
-    [Fact]
-    [System.Runtime.Versioning.SupportedOSPlatform("windows")] // skips elsewhere
-    public void LibreOffice_is_found_in_the_folder_its_installer_recorded()
-    {
-        Assert.SkipUnless(OperatingSystem.IsWindows(), "The Windows registry.");
-        const string key = @"Software\FileeTests\LibreOffice\UNO\InstallPath";
-        File.WriteAllBytes(Path.Combine(_folder, "soffice.exe"), [0x4D, 0x5A]);
-        try
-        {
-            using (var written = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(key))
-                written.SetValue(null, $"\"{_folder}\"");
-
-            var folders = EngineEnvironment.RegisteredFolders(key);
-
-            Assert.Contains(_folder, folders);
-            Assert.Equal(_folder, EngineEnvironment.FolderWithPrograms("libreoffice", _folder));
-            Assert.Empty(EngineEnvironment.RegisteredFolders(@"Software\FileeTests\Missing"));
-        }
-        finally
-        {
-            Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(@"Software\FileeTests", throwOnMissingSubKey: false);
-        }
-    }
 
     [Theory]
     [InlineData("ffmpeg", "ffmpeg version 7.1.1-full_build-www.gyan.dev Copyright (c) 2000-2025", "7.1")]
     [InlineData("ffmpeg", "ffmpeg version n8.0 Copyright (c) 2000-2025", "8.0")]
     [InlineData("ffmpeg", "ffmpeg version 2025-06-02-git-688f3944ce-full_build", null)]
     [InlineData("pandoc", "pandoc.exe 3.6.4\nFeatures: +server +lua", "3.6")]
-    [InlineData("calibre", "ebook-convert.exe (calibre 8.5.0)\nCreated by: Kovid Goyal", "8.5")]
     [InlineData("weasyprint", "WeasyPrint version 70.0", "70.0")]
     [InlineData("ghostscript", "10.04.0\r\n", "10.4")]
-    [InlineData("tesseract", "tesseract 5.5.3\n leptonica-1.87.0\n  libgif 5.2.2 : libjpeg 8d", "5.5")]
-    [InlineData("tesseract", "tesseract v5.4.0.20240606\r\n leptonica-1.84.1\r\n", "5.4")]
-    [InlineData("tesseract", " leptonica-1.87.0\n  libpng 1.6.58 : zlib 1.2.12\n", null)]
-    [InlineData("exiftool", "13.60\n", "13.60")]
     [InlineData("ghostscript", "99999999999.1\n", null)]
     [InlineData("libreoffice", "[Version]\nAllLanguages=en-US\nMsiProductVersion=25.2.4.3\n", "25.2")]
     [InlineData("libreoffice", "LibreOffice 26.2.6.2 98d5f8\n", "26.2")]
@@ -322,30 +272,17 @@ public sealed class SystemCopyTests : IDisposable
     public void A_copy_runs_when_it_answers_and_a_start_that_failed_is_tried_again()
     {
         Assert.SkipWhen(OperatingSystem.IsWindows(), "The stand-in programs are shell scripts.");
-        var program = Path.Combine(_folder, "tesseract");
-        File.WriteAllText(program, "#!/bin/sh\necho 'tesseract 5.5.3'\n");
+        var program = Path.Combine(_folder, "ffmpeg");
+        File.WriteAllText(program, "#!/bin/sh\necho 'ffmpeg version 7.1.1'\n");
         File.SetUnixFileMode(program, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        Assert.True(CopyVersions.Runs("tesseract", _folder));
-        Assert.Equal(new Version(5, 5), CopyVersions.Installed("tesseract", _folder));
-
-        // Answers without a version Filee can read: it still runs.
-        var convert = Path.Combine(_folder, "ebook-convert");
-        File.WriteAllText(convert, "#!/bin/sh\necho 'Usage: ebook-convert input_file output_file'\n");
-        File.SetUnixFileMode(convert, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        Assert.True(CopyVersions.Runs("calibre", _folder));
-        Assert.Null(CopyVersions.Installed("calibre", _folder));
-
-        // ExifTool's --version prints its manual; only -ver prints the number.
-        var exiftool = Path.Combine(_folder, "exiftool");
-        File.WriteAllText(exiftool, "#!/bin/sh\nif [ \"$1\" = -ver ]; then echo 13.60; else echo NAME; echo '    exiftool 12.5 - Read and write meta information'; fi\n");
-        File.SetUnixFileMode(exiftool, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        Assert.Equal(new Version(13, 60), CopyVersions.Installed("exiftool", _folder));
+        Assert.True(CopyVersions.Runs("ffmpeg", _folder));
+        Assert.Equal(new Version(7, 1), CopyVersions.Installed("ffmpeg", _folder));
 
         // It stopped working (a library it needs was removed): the same file, but it fails.
         var time = File.GetLastWriteTimeUtc(program);
         File.WriteAllText(program, "#!/bin/sh\nexit 134\n");
         File.SetLastWriteTimeUtc(program, time);
-        Assert.False(CopyVersions.Runs("tesseract", _folder));
+        Assert.False(CopyVersions.Runs("ffmpeg", _folder));
 
         // Not startable at first (no execute permission), then fixed with the same file time: the version is read then.
         var pandoc = Path.Combine(_folder, "pandoc");
@@ -397,143 +334,6 @@ public sealed class SystemCopyTests : IDisposable
 
     [Fact]
     public void Expected_versions_come_from_engines_json() =>
-        Assert.NotNull(CopyVersions.Expected("ffmpeg"));
+        Assert.NotNull(CopyVersions.Expected("ghostscript"));
 
-    [Fact]
-    public void Msys2_folders_follow_architecture_order_and_never_search_usr_bin()
-    {
-        var root = Path.Combine(Path.GetPathRoot(Path.GetTempPath())!, "msys64");
-
-        var x64 = EngineEnvironment.Msys2Folders([("MSYS2", root)], Architecture.X64);
-        Assert.Equal(
-        [
-            Path.Combine(root, "ucrt64", "bin"),
-            Path.Combine(root, "clang64", "bin"),
-            Path.Combine(root, "mingw64", "bin"),
-        ], x64);
-        Assert.DoesNotContain(Path.Combine(root, "clangarm64", "bin"), x64);
-        Assert.DoesNotContain(Path.Combine(root, "usr", "bin"), x64);
-
-        var arm64 = EngineEnvironment.Msys2Folders([("MSYS2", root)], Architecture.Arm64);
-        Assert.Equal(
-        [
-            Path.Combine(root, "clangarm64", "bin"),
-            Path.Combine(root, "ucrt64", "bin"),
-            Path.Combine(root, "clang64", "bin"),
-            Path.Combine(root, "mingw64", "bin"),
-        ], arm64);
-        Assert.DoesNotContain(Path.Combine(root, "usr", "bin"), arm64);
-    }
-
-    [Fact]
-    public void Msys2_folders_keep_registry_order_and_ignore_non_msys2_empty_and_relative_entries()
-    {
-        var baseRoot = Path.GetPathRoot(Path.GetTempPath())!;
-        var hkcuRoot = Path.Combine(baseRoot, "msys64-user");
-        var hklmRoot = Path.Combine(baseRoot, "msys64-machine");
-
-        var entries = new (string DisplayName, string? InstallLocation)[]
-        {
-            ("Git for Windows", hkcuRoot),
-            ("My MSYS2 Tool", hkcuRoot),
-            ("MSYS2", null),
-            ("MSYS2", ""),
-            ("MSYS2", "   "),
-            ("MSYS2", "\"\""),
-            ("MSYS2", "msys64"),
-            ("MSYS2", Path.Combine(".", "msys64")),
-            ("MSYS2", Path.Combine("..", "msys64")),
-            ("MSYS2", $"\"{hkcuRoot}{Path.DirectorySeparatorChar}\""),
-            ("MSYS2", hkcuRoot), // duplicate from the second registry view
-            ("MSYS2 64bit", hklmRoot),
-        };
-
-        var folders = EngineEnvironment.Msys2Folders(entries, Architecture.X64);
-
-        Assert.Equal(
-        [
-            Path.Combine(hkcuRoot, "ucrt64", "bin"),
-            Path.Combine(hkcuRoot, "clang64", "bin"),
-            Path.Combine(hkcuRoot, "mingw64", "bin"),
-            Path.Combine(hklmRoot, "ucrt64", "bin"),
-            Path.Combine(hklmRoot, "clang64", "bin"),
-            Path.Combine(hklmRoot, "mingw64", "bin"),
-        ], folders);
-
-        if (OperatingSystem.IsWindows())
-        {
-            Assert.Empty(EngineEnvironment.Msys2Folders(
-            [
-                ("MSYS2", @"\msys64"),
-                ("MSYS2", "C:msys64"),
-            ], Architecture.X64));
-        }
-    }
-
-    [Fact]
-    [System.Runtime.Versioning.SupportedOSPlatform("windows")] // skips elsewhere
-    public void Msys2_engines_are_found_through_system_search_and_path_wins()
-    {
-        Assert.SkipUnless(OperatingSystem.IsWindows(), "MSYS2 discovery runs on Windows only.");
-
-        var previousSearchSystem = EngineEnvironment.SearchSystem;
-        var previousPathOverride = EngineEnvironment.PathOverride;
-        var previousUninstallSource = EngineEnvironment.UninstallEntriesSource;
-        try
-        {
-            var missingRoot = Path.Combine(_folder, "missing-msys64");
-            var msysRoot = Path.Combine(_folder, "msys64");
-            var ucrtBin = Directory.CreateDirectory(Path.Combine(msysRoot, "ucrt64", "bin")).FullName;
-            var mingwBin = Directory.CreateDirectory(Path.Combine(msysRoot, "mingw64", "bin")).FullName;
-
-            // Put FFmpeg in both ucrt64 and mingw64 so reversing the environment order fails this test.
-            foreach (var bin in new[] { ucrtBin, mingwBin })
-            {
-                File.WriteAllBytes(Path.Combine(bin, EngineEnvironment.ProgramName("ffmpeg.exe")), [0x4D, 0x5A]);
-                File.WriteAllBytes(Path.Combine(bin, EngineEnvironment.ProgramName("ffprobe.exe")), [0x4D, 0x5A]);
-            }
-            File.WriteAllBytes(Path.Combine(ucrtBin, EngineEnvironment.ProgramName("whisper-cli.exe")), [0x4D, 0x5A]);
-            File.WriteAllBytes(Path.Combine(ucrtBin, EngineEnvironment.ProgramName("tesseract.exe")), [0x4D, 0x5A]);
-
-            EngineEnvironment.SearchSystem = true;
-            EngineEnvironment.PathOverride = "";
-            EngineEnvironment.UninstallEntriesSource = () =>
-            [
-                ("MSYS2", missingRoot),
-                ("MSYS2", msysRoot),
-            ];
-            EngineEnvironment.ForgetSystemCopies();
-
-            Assert.Equal(ucrtBin, EngineEnvironment.SystemCopyFolder("ffmpeg"));
-            Assert.Equal(ucrtBin, EngineEnvironment.SystemCopyFolder("whisper"));
-            Assert.DoesNotContain(ucrtBin, EngineEnvironment.SystemFolders("pandoc"));
-
-            // Tesseract's Program Files installer folder must still precede MSYS2.
-            var tesseractFolders = EngineEnvironment.SystemFolders("tesseract").ToList();
-            var msysTesseractIndex = tesseractFolders.IndexOf(ucrtBin);
-            Assert.True(msysTesseractIndex >= 0);
-            var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-            if (programFiles.Length > 0)
-            {
-                var installerIndex = tesseractFolders.IndexOf(Path.Combine(programFiles, "Tesseract-OCR"));
-                Assert.True(installerIndex >= 0 && installerIndex < msysTesseractIndex);
-            }
-
-            // A valid copy on PATH wins over MSYS2.
-            var pathDir = Directory.CreateDirectory(Path.Combine(_folder, "on-path")).FullName;
-            File.WriteAllBytes(Path.Combine(pathDir, EngineEnvironment.ProgramName("ffmpeg.exe")), [0x4D, 0x5A]);
-            File.WriteAllBytes(Path.Combine(pathDir, EngineEnvironment.ProgramName("ffprobe.exe")), [0x4D, 0x5A]);
-            EngineEnvironment.PathOverride = pathDir;
-            EngineEnvironment.ForgetSystemCopies();
-
-            Assert.Equal(pathDir, EngineEnvironment.SystemCopyFolder("ffmpeg"));
-        }
-        finally
-        {
-            EngineEnvironment.SearchSystem = previousSearchSystem;
-            EngineEnvironment.PathOverride = previousPathOverride;
-            EngineEnvironment.UninstallEntriesSource = previousUninstallSource;
-            EngineEnvironment.ForgetSystemCopies();
-        }
-    }
 }

@@ -6,6 +6,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using Filee.Core.Formats;
+using Filee.Core.Platform;
 using Filee.Core.Presets;
 using Filee.Core.Settings;
 
@@ -99,6 +100,9 @@ public static class SharedBundleCheck
         }
 
         CheckPresets(bundle, result);
+        // Juanvert: the gallery installer is gone, so the local check itself enforces the administrator AI policy.
+        if (AiPolicy.DisablesAi && bundle.Presets.Any(p => p.UsesAi))
+            result.Add("install.ai_policy", FileName, "", "needs AI, which the administrator policy turns off");
         if (result.Ok)
             result.Bundle = bundle;
         result.Derived = Derive(bundle, sha256, fieldsVersion);
@@ -142,7 +146,7 @@ public static class SharedBundleCheck
             else if (preset.TargetFormat != BuiltInData.SameAsSource
                      && (FormatRegistry.FindById(preset.TargetFormat) is null || preset.TargetFormat == Preset.CopyTarget))
             {
-                result.Add("preset.target_unknown", FileName, at + ".targetFormat", $"\"{preset.TargetFormat}\" is not a format Filee writes");
+                result.Add("preset.target_unknown", FileName, at + ".targetFormat", $"\"{preset.TargetFormat}\" is not a format Verto writes");
             }
 
             for (var r = 0; r < preset.Output.Renames.Count; r++)
@@ -174,7 +178,7 @@ public static class SharedBundleCheck
             foreach (var id in profile.PresetIds.Concat(profile.BackPresetIds ?? []).Where(id => !ids.Contains(id)).Distinct())
                 result.Add("profile.reference", FileName, at + ".presetIds", $"\"{id}\" is not a preset in this file");
             foreach (var extension in profile.Extensions.Where(e => FormatRegistry.FindByExtension(e) is null))
-                result.Add("profile.extension_unknown", FileName, at + ".extensions", $"\"{extension}\" is not an extension Filee knows");
+                result.Add("profile.extension_unknown", FileName, at + ".extensions", $"\"{extension}\" is not an extension Verto knows");
         }
     }
 

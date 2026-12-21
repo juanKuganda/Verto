@@ -14,7 +14,6 @@ using Filee.Engines.Hwp;
 using Filee.Engines.Infrastructure;
 using Filee.Engines.Office;
 using Filee.Engines.Office.Sheets;
-using Filee.Engines.Signed;
 
 namespace Filee.Engines.Tests;
 
@@ -271,7 +270,9 @@ public class XlsbTests(EngineFixture fx) : IClassFixture<EngineFixture>
     {
         RoutePlanner WithLibreOffice(bool sheets)
         {
-            var lo = new StubLibreOffice(LibreOfficeConverter.BuildEdges(hwp: true, slides: true, hwpToPdf: false, documents: false, sheets: sheets));
+            // The spreadsheet-to-PDF edge the removed LibreOffice engine built: chosen (10) when the
+            // sheets setting is on, fallback (25) when it is off.
+            var lo = new StubLibreOffice([new ConversionEdge("xlsb", "pdf", sheets ? 10 : 25)]);
             var converters = fx.Converters.Where(c => c.Id is not ("libreoffice" or "weasyprint")).Append(lo).ToList();
             var priority = new AppSettings().EnginePriority;
             return new RoutePlanner(converters, c => Math.Min(priority.IndexOf(c.Id) is >= 0 and var i ? i : priority.Count, 9));
@@ -324,7 +325,7 @@ public class XlsbTests(EngineFixture fx) : IClassFixture<EngineFixture>
     }
 
     [Fact]
-    public void Registry_mime_and_content_sniffing_recognize_xlsb()
+    public void Registry_and_mime_recognize_xlsb()
     {
         var format = FormatRegistry.FindById("xlsb");
         Assert.NotNull(format);
@@ -334,15 +335,6 @@ public class XlsbTests(EngineFixture fx) : IClassFixture<EngineFixture>
 
         Assert.Equal("xlsb", WebFormats.ExtensionForMime("application/vnd.ms-excel.sheet.binary.macroEnabled.12"));
 
-        using var ms = new MemoryStream();
-        using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
-        {
-            using (var w = new StreamWriter(zip.CreateEntry("[Content_Types].xml").Open()))
-                w.Write("<Types/>");
-            using (var w = zip.CreateEntry("xl/workbook.bin").Open())
-                w.Write([0x83, 0x00, 0x84, 0x00]);
-        }
-        Assert.Equal("xlsb", P7mConverter.Sniff(ms.ToArray()));
     }
 
     /// <summary>Overwrites the uncompressed size field of <paramref name="entryName"/> in the ZIP central directory.</summary>

@@ -162,10 +162,11 @@ public class FieldSwitchTests
     public void A_format_that_also_belongs_to_a_field_that_is_on_stays()
     {
         using var f = new Fixture();
-        f.Profile("/p/a.png").PresetIds = ["to-dxf", "to-dwg"];
-        f.Store.Settings.TurnedOffFields = ["cad"];
+        // TGA belongs to Image (always on) and Games; WOFF2 to Fonts only.
+        f.Profile("/p/a.png").PresetIds = ["to-tga", "to-woff2"];
+        f.Store.Settings.TurnedOffFields = ["game", "font"];
         f.Load("/p/a.png");
-        f.Face(["to-dxf"]);
+        f.Face(["to-tga"]);
     }
 
     [AvaloniaFact]
@@ -297,11 +298,11 @@ public class FieldSwitchTests
     public void A_file_of_a_turned_off_field_is_still_recognized()
     {
         using var f = new Fixture();
-        f.Store.Settings.TurnedOffFields = ["video-pro"];
-        Assert.Equal("ass", FormatRegistry.Detect("/s/a.ass")?.Id);
-        Assert.Equal("subtitles", f.Profile("/s/a.ass").Id);
-        f.Load("/s/a.ass");
-        Assert.Equal(f.Loc.Format("donut.files_same", 1, "ASS"), f.Vm.CenterTitle);
+        f.Store.Settings.TurnedOffFields = ["design"];
+        Assert.Equal("psd", FormatRegistry.Detect("/s/a.psd")?.Id);
+        Assert.Equal("images", f.Profile("/s/a.psd").Id);
+        f.Load("/s/a.psd");
+        Assert.Equal(f.Loc.Format("donut.files_same", 1, "PSD"), f.Vm.CenterTitle);
         Assert.Equal(f.Vm.CenterTitle, f.Window.DonutControl.CenterTitle);
     }
 

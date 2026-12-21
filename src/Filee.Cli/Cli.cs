@@ -1,4 +1,4 @@
-// The "filee" commands: convert, watch, formats, presets ('presets check' for the preset gallery), engines. Writes
+// The "verto" commands: convert, watch, formats, presets ('presets check' for the preset gallery), engines. Writes
 // results for people (one line per file) or, with --json, one JSON document for other programs; while it runs,
 // convert --json writes events to stderr and watch --json to stdout, one JSON object per line. Exit codes: 0 nothing
 // failed (skipped files included), 1 some failed or were cancelled, 2 wrong arguments or a missing input, 3 nothing to
@@ -33,8 +33,8 @@ internal static class Cli
                 options.Json = args.Skip(1).TakeWhile(a => a != "--").Any(a => string.Equals(a, "--json", StringComparison.OrdinalIgnoreCase));
             if (options.Json)
                 return Fail(options, output, errors, ErrorKeys.Usage, options.Error);
-            errors.WriteLine($"filee: {options.Error}");
-            errors.WriteLine("Run 'filee help' for usage.");
+            errors.WriteLine($"verto: {options.Error}");
+            errors.WriteLine("Run 'verto help' for usage.");
             return UsageError;
         }
         switch (options.Command)
@@ -43,7 +43,7 @@ internal static class Cli
                 output.Write(Help.Text(options.Inputs.FirstOrDefault()));
                 return Success;
             case "version":
-                output.WriteLine($"filee {Help.Version}");
+                output.WriteLine($"verto {Help.Version}");
                 return Success;
             // Checks files only: no settings, no engines.
             case "presets" when options.Inputs.Count > 0:
@@ -70,13 +70,13 @@ internal static class Cli
 
         var missing = new List<string>();
         var files = ExpandInputs(options.Inputs, options.Recursive, missing,
-            foldersAsInputs: BuiltInData.AcceptsFolders(preset) || preset.PacksIntoOneArchive);
+            foldersAsInputs: BuiltInData.AcceptsFolders(preset));
         if (missing.Count > 0)
         {
             if (options.Json)
                 return Fail(options, output, errors, ErrorKeys.NotFound, $"not found: {missing[0]}", paths: missing);
             foreach (var path in missing)
-                errors.WriteLine($"filee: not found: {path}");
+                errors.WriteLine($"verto: not found: {path}");
             return UsageError;
         }
         if (files.Count == 0)
@@ -85,21 +85,8 @@ internal static class Cli
         IReadOnlyList<string> ordered = options.Sort is { } sort
             ? FileSorter.Sort(files.Select(FileStamp.Read).ToList(), file => file, sort, foldersTogether: true).Select(file => file.FilePath).ToList()
             : files;
-        // A DVD in the drive (#1606) is named after the disc and, the disc being read-only, saved in the current folder.
-        preset = DvdVideoFolders.ForDiscs(preset, ordered, Directory.GetCurrentDirectory());
-
-        ArchivePassword? password = null;
-        if (options.ArchivePassword is { } typed)
-        {
-            // "-" keeps it out of the command line, where other programs (and the shell's history) could read it.
-            typed = typed == "-" ? Console.In.ReadLine() ?? "" : typed;
-            if (typed.Length == 0)
-                return Fail(options, output, errors, ErrorKeys.Usage, "--password -: no password on the input.");
-            password = new ArchivePassword(typed);
-        }
-
         var events = options.Json && !options.Quiet ? new JobEvents(errors, host.Texts, host.Catalog, progress: true) : null;
-        var job = await RunJobAsync(ordered, preset, host, options.Json || options.Quiet ? null : output, events, cancellationToken, password);
+        var job = await RunJobAsync(ordered, preset, host, options.Json || options.Quiet ? null : output, events, cancellationToken);
         var done = job.Files.Count(f => f.State == FileState.Done);
         var failed = job.Files.Count(f => f.State is FileState.Failed or FileState.Cancelled);
         if (options.Json)
@@ -159,11 +146,10 @@ internal static class Cli
     /// event to <paramref name="events"/> (each when given), with "progress" events while files run.
     /// </summary>
     private static async Task<ConversionJob> RunJobAsync(IReadOnlyList<string> files, Preset preset, CliHost host, TextWriter? output,
-        JobEvents? events, CancellationToken cancellationToken, ArchivePassword? archivePassword = null)
+        JobEvents? events, CancellationToken cancellationToken)
     {
         var job = new ConversionJob(files, preset, host.Texts.DisplayName(preset),
             folderSources: files.Where(Directory.Exists).ToHashSet(FileSystemPaths.Comparer));
-        job.ArchivePassword = archivePassword;
         var printed = new HashSet<FileResult>();
         void Print(object? sender, ConversionJob updated)
         {
@@ -286,11 +272,12 @@ internal static class Cli
             WriteStrings(json, "needsEngines", packages);
     }
 
-    /// <summary>"--to same-audio": a video's sound as it is, in the format of its codec (#1490).</summary>
+    /// <summary>How a saved preset's "*audio" target (from an older Verto) is named in listings. It is no longer
+    /// accepted by --to: video and audio are outside the Juanvert scope.</summary>
     internal const string SameAudioName = "same-audio";
 
     /// <summary>A preset's target as the CLI names it.</summary>
-    private static string TargetName(string target) => target == BuiltInData.SameAsAudio ? SameAudioName : target;
+    private static string TargetName(string target) => target == "*audio" ? SameAudioName : target;
 
     /// <summary>The preset from --to or --preset, with --quality and --overwrite/--skip applied (a copy).</summary>
     private static Preset? ResolvePreset(CliOptions options, CliHost host, TextWriter output, TextWriter errors)
@@ -302,17 +289,15 @@ internal static class Cli
         }
 
         Preset preset;
-        if (string.Equals(options.To, SameAudioName, StringComparison.OrdinalIgnoreCase))
-            preset = new Preset { TargetFormat = BuiltInData.SameAsAudio };
-        else if (options.To is not null)
+        if (options.To is not null)
         {
             if (FindFormat(options.To) is not { } format)
             {
-                return Refuse(ErrorKeys.UnknownFormat, $"unknown format '{options.To}'. Run 'filee formats' for the list.");
+                return Refuse(ErrorKeys.UnknownFormat, $"unknown format '{options.To}'. Run 'verto formats' for the list.");
             }
             if (!format.Writable)
             {
-                return Refuse(ErrorKeys.Usage, $"Filee reads {format.DisplayName} but can't write it.");
+                return Refuse(ErrorKeys.Usage, $"Verto reads {format.DisplayName} but can't write it.");
             }
             preset = new Preset { TargetFormat = format.Id };
         }
@@ -327,7 +312,7 @@ internal static class Cli
             var found = Find(host.Store.Presets.Where(p => !p.IsGroup && !p.IsTool)) ?? Find(host.Store.Presets);
             if (found is null)
             {
-                return Refuse(ErrorKeys.UnknownPreset, $"no preset '{wanted}'. Run 'filee presets' for the list.");
+                return Refuse(ErrorKeys.UnknownPreset, $"no preset '{wanted}'. Run 'verto presets' for the list.");
             }
             if (found.IsGroup)
             {
@@ -335,7 +320,7 @@ internal static class Cli
                 var members = found.SubPresetIds.Select(host.Store.FindConversion).OfType<Preset>().Select(p => p.Id).ToList();
                 return Refuse(ErrorKeys.UnknownPreset, members.Count > 0
                     ? $"'{wanted}' is a group on the donut, not a conversion. Use one of: {string.Join(", ", members)}"
-                    : $"'{wanted}' is a group on the donut, not a conversion, and has no presets left. Run 'filee presets' for the list.");
+                    : $"'{wanted}' is a group on the donut, not a conversion, and has no presets left. Run 'verto presets' for the list.");
             }
             if (found.IsTool)
             {
@@ -344,39 +329,19 @@ internal static class Cli
             preset = found.Clone();
         }
         preset = host.Store.Settings.WithDefaultOutput(preset);
-        if (options.IsoFileSystem is { } filesystem)
-        {
-            if (preset.TargetFormat != "iso")
-            {
-                return Refuse(ErrorKeys.Usage, "--iso-filesystem requires an ISO target.");
-            }
-            preset.Archive.IsoFileSystem = filesystem;
-        }
-        if (options.IsoLabel is { } label)
-        {
-            if (preset.TargetFormat != "iso")
-            {
-                return Refuse(ErrorKeys.Usage, "--iso-label requires an ISO target.");
-            }
-            preset.Archive.IsoVolumeLabel = label;
-        }
-        if (preset.TargetFormat == "iso" && IsoVolumeLabels.ErrorKey(preset.Archive.IsoVolumeLabel, preset.Archive.IsoFileSystem) is { } labelError)
-        {
-            return Refuse(ErrorKeys.Usage, host.Texts[labelError]);
-        }
         // The command line never moves an original to the Trash, whatever the saved preset says (#1387).
         preset.Output.TrashOriginalAfterConvert = false;
-        if ((preset.Translate.Enabled || preset.Media.TranslateCaptions) && string.IsNullOrWhiteSpace(preset.Translate.Model))
+        if (preset.Translate.Enabled && string.IsNullOrWhiteSpace(preset.Translate.Model))
             preset.Translate.Model = host.Store.Settings.PreferredTranslateModel;
         if (options.Quality is { } quality)
             preset.Image.Quality = quality;
-        // Refused rather than ignored for other targets, as --iso-label is: an option that does nothing is easy to miss
+        // Refused rather than ignored for other targets: an option that does nothing is easy to miss
         // in a script. The targets are the ones the preset editor shows the choice for.
         if (options.MergedCells is { } merged)
         {
             if (preset.TargetFormat is not ("xlsx" or "ods" or "csv"))
             {
-                errors.WriteLine("filee: --merged-cells requires an XLSX, ODS or CSV target.");
+                errors.WriteLine("verto: --merged-cells requires an XLSX, ODS or CSV target.");
                 return null;
             }
             preset.Document.MergedCells = merged;
@@ -384,30 +349,18 @@ internal static class Cli
         // The pages of PDFs; asked for on the donut (AskedPages), given here.
         if (options.Pages is { } pages)
             preset.Pdf.PageRange = pages;
-        // PDF → PDF in files of so many pages, a video in parts of so long, or either in equal parts (#1259), over the
-        // preset's split, one file per range (#1832) included. Each only touches files of its kind, so PDFs and videos
-        // can go in one command; but pages for a video target, or a length for a PDF one, would split nothing, so they
-        // are refused rather than ignored.
-        var category = FormatRegistry.FindById(preset.TargetFormat)?.Category;
-        if (options.SplitEvery is { } pagesEvery && category == FormatCategory.Video)
+        // PDF → PDF in files of so many pages, or in equal parts (#1259), over the preset's split, one file per
+        // range (#1832) included. A length (90s, 10m) split videos; video is outside the Juanvert scope, so it is
+        // refused rather than ignored.
+        if (options.SplitEverySeconds is not null)
         {
-            return Refuse(ErrorKeys.Usage, $"--split-every {options.SplitEveryText} is a number of pages, but this makes videos. "
-                + $"Give a length, e.g. {pagesEvery}s or {pagesEvery}m.");
-        }
-        if (options.SplitEverySeconds is not null && preset.TargetFormat == "pdf")
-        {
-            return Refuse(ErrorKeys.Usage, $"--split-every {options.SplitEveryText} is a length of video, but this makes PDFs. "
+            return Refuse(ErrorKeys.Usage, $"--split-every {options.SplitEveryText} is a length of video. "
                 + "Give a number of pages, e.g. --split-every 10.");
         }
         if (options.SplitEvery is { } every)
             (preset.Pdf.SplitPages, preset.Pdf.SplitEvery, preset.Pdf.SplitParts, preset.Pdf.SplitRanges) = (true, every, 0, false);
-        if (options.SplitEverySeconds is { } seconds)
-            (preset.Media.SplitEverySeconds, preset.Media.SplitParts) = (seconds, 0);
         if (options.SplitParts is { } parts)
-        {
             (preset.Pdf.SplitPages, preset.Pdf.SplitEvery, preset.Pdf.SplitParts, preset.Pdf.SplitRanges) = (true, 0, parts, false);
-            (preset.Media.SplitEverySeconds, preset.Media.SplitParts) = (0, parts);
-        }
         if (options.Conflict is { } conflict)
             preset.Output.Conflict = conflict;
         if (options.KeepDates)
@@ -432,7 +385,7 @@ internal static class Cli
 
     /// <summary>
     /// Files from the arguments: files as given, wildcards ("*.heic", which cmd.exe and PowerShell pass on unexpanded)
-    /// and folders (their files in formats Filee knows, programs left out as in watch folders: the installers in a folder
+    /// and folders (their files in formats Verto knows, programs left out as in watch folders: the installers in a folder
     /// aren't pictures to convert; with --recursive also in sub folders).
     /// </summary>
     internal static List<string> ExpandInputs(IEnumerable<string> inputs, bool recursive, List<string> missing, bool foldersAsInputs = false)
@@ -455,8 +408,6 @@ internal static class Cli
             {
                 if (foldersAsInputs)
                     files.Add(Path.TrimEndingDirectorySeparator(input));
-                else if (DvdVideoFolders.TryFindIfo(input, out var ifo))
-                    files.Add(ifo);
                 else
                     files.AddRange(Directory.EnumerateFiles(input, "*", option)
                         .Where(f => FormatRegistry.Detect(f) is not null && !FormatRegistry.IsProgram(f)));
@@ -467,7 +418,7 @@ internal static class Cli
                 missing.Add(input);
         }
         var distinct = files.Select(Path.GetFullPath).Distinct(FileSystemPaths.Comparer).ToList();
-        return foldersAsInputs ? distinct : [.. DvdVideoFolders.Collapse(distinct)];
+        return distinct;
     }
 
     private static int ListFormats(CliOptions options, CliHost host, TextWriter output, TextWriter errors)
@@ -532,7 +483,7 @@ internal static class Cli
                 output.WriteLine($"  {format.Id,-10} {format.DisplayName}{(format.Writable ? "" : " (read only)")}  .{string.Join(" .", format.Extensions)}");
         }
         output.WriteLine();
-        output.WriteLine("Run 'filee formats <format>' to see what a format converts to.");
+        output.WriteLine("Run 'verto formats <format>' to see what a format converts to.");
         return Success;
     }
 
@@ -555,7 +506,7 @@ internal static class Cli
     }
 
     /// <summary>
-    /// A command line error: "filee: message" on stderr, or with --json an "error" and its "errorKey" on stdout (#1711):
+    /// A command line error: "verto: message" on stderr, or with --json an "error" and its "errorKey" on stdout (#1711):
     /// one JSON document, or for 'watch --json' an "error" event line like its other events. Returns <paramref name="code"/>.
     /// </summary>
     internal static int Fail(CliOptions options, TextWriter output, TextWriter errors, string key, string message,
@@ -563,7 +514,7 @@ internal static class Cli
     {
         if (!options.Json)
         {
-            errors.WriteLine($"filee: {message}");
+            errors.WriteLine($"verto: {message}");
             return code;
         }
         void Fields(Utf8JsonWriter json)
@@ -642,7 +593,7 @@ internal static class Cli
         foreach (var preset in presets)
             output.WriteLine($"{preset.Id,-24} {host.Texts.DisplayName(preset),-28} {TargetName(preset.TargetFormat)}");
         output.WriteLine();
-        output.WriteLine("Use one with: filee convert <files> --preset <id or name>");
+        output.WriteLine("Use one with: verto convert <files> --preset <id or name>");
         return Success;
     }
 
@@ -749,8 +700,8 @@ internal static class Cli
                 .SelectMany(s => _packages[s.Converter.Id]).Distinct().ToList();
             return packages.Count > 0 ? packages : null;
 
-            Route? Plan(RoutePlanner planner) => planner.Plan(request.Source, request.Target, frames: request.Frames,
-                shaping: request.Shaping, motionPhoto: request.MotionPhoto, livePhoto: request.LivePhoto, ocr: request.Ocr, metadata: request.Metadata);
+            Route? Plan(RoutePlanner planner) => planner.Plan(request.Source, request.Target,
+                shaping: request.Shaping, ocr: request.Ocr, metadata: request.Metadata);
         }
     }
 }

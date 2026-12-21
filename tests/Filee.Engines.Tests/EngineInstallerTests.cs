@@ -28,20 +28,8 @@ public sealed class EngineInstallerTests : IDisposable
     public void A_separate_data_folder_keeps_its_own_engines()
     {
         Assert.Equal(Path.Combine(_root, "engines"), EngineEnvironment.DefaultDownloadRoot(_root));
-        Assert.Equal(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Filee", "engines"),
+        Assert.Equal(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Verto", "engines"),
             EngineEnvironment.DefaultDownloadRoot(null));
-    }
-
-    [Theory]
-    [InlineData("win-x64")]
-    [InlineData("osx-x64")]
-    [InlineData("osx-arm64")]
-    public void LibreOffice_is_pinned_to_its_permanent_archive(string runtime)
-    {
-        // download.documentfoundation.org/libreoffice/stable/ drops a version when the next comes out, and the pinned
-        // URL then fails in every released Filee (#1474); the archive keeps each build.
-        var libreOffice = EngineDownloads.ComponentsForRuntime(runtime)["libreoffice"];
-        Assert.StartsWith("https://downloadarchive.documentfoundation.org/libreoffice/old/", libreOffice.Url, StringComparison.Ordinal);
     }
 
     /// <summary>Serves byte arrays by URL; a string value is a redirect target.</summary>
@@ -173,14 +161,6 @@ public sealed class EngineInstallerTests : IDisposable
         Assert.Equal([component.Url, Mirror(component).ToString()], server.Requests);
     }
 
-    [Fact]
-    public void The_mirror_files_each_download_under_its_sha256_and_name()
-    {
-        var libreOffice = EngineDownloads.ComponentsForRuntime("win-x64")["libreoffice"];
-
-        Assert.Equal($"https://dl.filee.sh/engines/{libreOffice.Sha256.ToLowerInvariant()}/{EngineDownloads.FileName(libreOffice)}",
-            EngineDownloads.MirrorUrl(libreOffice).ToString());
-    }
 
     [Fact]
     public async Task Zip_engines_are_verified_unpacked_without_their_top_folder_and_reported()
@@ -232,7 +212,7 @@ public sealed class EngineInstallerTests : IDisposable
         {
             var busy = await Assert.ThrowsAsync<EngineBusyException>(() => updating.InstallAsync(package, null, TestContext.Current.CancellationToken));
             Assert.Equal("tool", busy.PackageId);
-            Assert.Contains("another Filee", busy.Message);
+            Assert.Contains("another Verto", busy.Message);
             Assert.Throws<EngineBusyException>(() => installer.Uninstall(package));
         }
 
@@ -620,7 +600,6 @@ public sealed class EngineInstallerTests : IDisposable
 
     [Theory]
     [InlineData("libreoffice", "LibreOffice.app", "soffice")]
-    [InlineData("calibre", "calibre.app", "ebook-convert")]
     public void A_Mac_application_bundle_requires_its_conversion_program(string id, string app, string program)
     {
         var folder = Path.Combine(_root, app, "Contents", "MacOS");
@@ -699,21 +678,6 @@ public sealed class EngineInstallerTests : IDisposable
         Assert.True(installer.IsInstalled(package));
     }
 
-    [Fact]
-    public void LibreOffice_is_trimmed_to_what_headless_conversion_needs()
-    {
-        var root = Path.Combine(_root, "lo");
-        foreach (var folder in new[] { "help", "readmes", "program", "share/gallery", "share/extensions/dict-en", "share/extensions/dict-ko", "share/extensions/dict-fr", "share/extensions/H2Orestart" })
-            Directory.CreateDirectory(Path.Combine(root, folder));
-        File.WriteAllText(Path.Combine(root, "LibreOffice.msi"), "");
-
-        EngineInstaller.TrimLibreOffice(root);
-
-        var remaining = Directory.EnumerateDirectories(root, "*", SearchOption.AllDirectories)
-            .Select(d => Path.GetRelativePath(root, d).Replace('\\', '/')).Order(StringComparer.Ordinal).ToList();
-        Assert.Equal(["program", "share", "share/extensions", "share/extensions/H2Orestart", "share/extensions/dict-en", "share/extensions/dict-ko"], remaining);
-        Assert.Empty(Directory.GetFiles(root));
-    }
 
     [Fact]
     public void Every_package_component_is_pinned_in_the_manifest()
@@ -735,68 +699,21 @@ public sealed class EngineInstallerTests : IDisposable
 
     /// <summary>IProgress that reports synchronously (Progress&lt;T&gt; would post to the thread pool).</summary>
     [Fact]
-    public async Task A_tesseract_language_is_its_file_in_a_folder_of_its_own()
-    {
-        var data = Encoding.UTF8.GetBytes("lstm");
-        var german = Component("deu", "traineddata", data);
-        var installer = Installer(new FakeServer(new() { [german.Url] = data }), german);
-        var package = new EnginePackage("ocr-deu", ["deu"], data.Length, ["tesseract"]);
-
-        await installer.InstallAsync(package, null, TestContext.Current.CancellationToken);
-
-        Assert.Equal("lstm", File.ReadAllText(Path.Combine(_root, "deu", "deu.traineddata")));
-        Assert.True(installer.IsUpToDate(package));
-    }
-
-    [Fact]
-    public void Tesseract_keeps_only_what_ocr_needs()
-    {
-        var root = Path.Combine(_root, "tesseract");
-        foreach (var file in new[] { "tesseract.exe", "libtesseract-5.dll", "text2image.exe", "tesseract.1.html", "tesseract-uninstall.exe",
-                     "doc/LICENSE", "tessdata/eng.traineddata", "$PLUGINSDIR/System.dll" })
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(root, file))!);
-            File.WriteAllText(Path.Combine(root, file), "x");
-        }
-
-        EngineInstaller.TrimTesseract(root);
-
-        Assert.Equal(["doc/LICENSE", "libtesseract-5.dll", "tesseract.exe"],
-            Directory.GetFiles(root, "*", SearchOption.AllDirectories).Select(f => Path.GetRelativePath(root, f).Replace('\\', '/')).Order(StringComparer.Ordinal));
-    }
-
-    [Fact]
     public async Task Model_components_are_copied_and_marked_installed()
     {
         var modelBytes = "ggml-model-bytes"u8.ToArray();
-        var component = Component("whisper-model", "model", modelBytes);
+        var component = Component("speech-model", "model", modelBytes);
         var server = new FakeServer(new() { [component.Url] = modelBytes });
         var installer = Installer(server, component);
-        var package = new EnginePackage("whisper", ["whisper-model"], modelBytes.Length, ["whisper"]);
+        var package = new EnginePackage("speech", ["speech-model"], modelBytes.Length, ["speech"]);
 
         Assert.False(installer.IsInstalled(package));
         await installer.InstallAsync(package, null, TestContext.Current.CancellationToken);
 
-        Assert.True(File.Exists(Path.Combine(_root, "whisper-model", "whisper-model.model")));
-        Assert.True(File.Exists(Path.Combine(_root, "whisper-model", ".filee-component")));
+        Assert.True(File.Exists(Path.Combine(_root, "speech-model", "speech-model.model")));
+        Assert.True(File.Exists(Path.Combine(_root, "speech-model", ".filee-component")));
         Assert.True(installer.IsInstalled(package));
         Assert.True(installer.IsUpToDate(package));
-    }
-
-    [Fact]
-    public async Task Ncnn_components_write_custom_marker_and_are_reported_installed()
-    {
-        var paramBytes = "ncnn-param-bytes"u8.ToArray();
-        var component = Component("model-param", "ncnn-param", paramBytes);
-        var server = new FakeServer(new() { [component.Url] = paramBytes });
-        var installer = Installer(server, component);
-        var package = new EnginePackage("ncnn-test", ["model-param"], paramBytes.Length, ["upscaler"]);
-
-        Assert.False(installer.IsInstalled(package));
-        await installer.InstallAsync(package, null, TestContext.Current.CancellationToken);
-
-        Assert.True(File.Exists(Path.Combine(_root, "model", ".model-param")));
-        Assert.True(installer.IsInstalled(package));
     }
 
     [Fact]
@@ -863,35 +780,30 @@ public sealed class EngineInstallerTests : IDisposable
     }
 
     [Fact]
-    public async Task CopyRuntime_copies_vcruntime_and_vcomp14_dlls_next_to_zip_component()
+    public async Task CopyRuntime_copies_vcruntime_dll_next_to_zip_component()
     {
         var vcConda = Conda(("Library/bin/vcruntime140.dll", "vc"));
-        var vcComp = Conda(("Library/bin/vcomp140.dll", "vcomp"));
         // The installer checks for the program under its name on this OS.
-        var program = OperatingSystem.IsWindows() ? "upscayl-bin.exe" : "upscayl-bin";
+        var program = OperatingSystem.IsWindows() ? "tool-bin.exe" : "tool-bin";
         var zip = Zip(($"tool/{program}", "bin"));
 
         var compVc = Component("vcruntime", "conda", vcConda);
-        var compVcomp = Component("vcomp14", "conda", vcComp);
-        var compTool = Component("upscayl-bin", "zip", zip);
+        var compTool = Component("tool-bin", "zip", zip);
 
-        var package = new EnginePackage("upscayl-bin", ["upscayl-bin", "vcruntime", "vcomp14"], 1, ["upscaler"]);
+        var package = new EnginePackage("tool-bin", ["tool-bin", "vcruntime"], 1, ["tool-bin"]);
         var server = new FakeServer(new()
         {
             [compVc.Url] = vcConda,
-            [compVcomp.Url] = vcComp,
             [compTool.Url] = zip,
         });
 
-        var installer = Installer(server, compVc, compVcomp, compTool);
+        var installer = Installer(server, compVc, compTool);
         await installer.InstallAsync(package, null, TestContext.Current.CancellationToken);
 
-        var toolDir = Path.Combine(_root, "upscayl-bin");
+        var toolDir = Path.Combine(_root, "tool-bin");
         Assert.True(File.Exists(Path.Combine(toolDir, program)));
         Assert.True(File.Exists(Path.Combine(toolDir, "vcruntime140.dll")));
-        Assert.True(File.Exists(Path.Combine(toolDir, "vcomp140.dll")));
         Assert.Equal("vc", File.ReadAllText(Path.Combine(toolDir, "vcruntime140.dll")));
-        Assert.Equal("vcomp", File.ReadAllText(Path.Combine(toolDir, "vcomp140.dll")));
     }
 
     // ───────────────────────── Without internet (#447) ─────────────────────────
@@ -1047,41 +959,4 @@ public sealed class EngineInstallerTests : IDisposable
         public void Report(EngineInstallProgress value) => report(value);
     }
 
-    [Fact]
-    public void ExifTools_Windows_build_is_renamed_so_it_doesnt_wait_for_a_key_and_its_folder_is_found()
-    {
-        var root = Directory.CreateTempSubdirectory("filee-exiftool-").FullName;
-        try
-        {
-            File.WriteAllText(Path.Combine(root, "exiftool(-k).exe"), "");
-            Directory.CreateDirectory(Path.Combine(root, "exiftool_files"));
-
-            EngineInstaller.RenameExifTool("exiftool", root);
-
-            Assert.True(File.Exists(Path.Combine(root, "exiftool.exe")));
-            Assert.False(File.Exists(Path.Combine(root, "exiftool(-k).exe")));
-            Assert.Equal(root, EngineEnvironment.FolderWithPrograms("exiftool", root, windows: true));
-            // Another package's files are left as they are.
-            File.WriteAllText(Path.Combine(root, "exiftool(-k).exe"), "");
-            EngineInstaller.RenameExifTool("pandoc", root);
-            Assert.True(File.Exists(Path.Combine(root, "exiftool(-k).exe")));
-        }
-        finally
-        {
-            Directory.Delete(root, recursive: true);
-        }
-    }
-
-    [Fact]
-    public void ExifTool_is_offered_on_every_platform_and_runs_the_Metadata_tools_converter()
-    {
-        var package = Assert.Single(EngineDownloads.Packages, p => p.Id == "exiftool");
-        Assert.Equal(["exiftool"], package.ConverterIds);
-        foreach (var runtime in new[] { "win-x64", "osx-arm64", "osx-x64", "linux-x64", "linux-arm64" })
-        {
-            var component = EngineDownloads.ComponentsForRuntime(runtime)["exiftool"];
-            Assert.Equal("13.68", component.Version);
-            Assert.Equal(runtime == "win-x64" ? "zip" : "tar.gz", component.Kind);
-        }
-    }
 }

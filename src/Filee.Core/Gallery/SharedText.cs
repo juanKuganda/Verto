@@ -10,7 +10,7 @@ namespace Filee.Core.Gallery;
 internal static partial class SharedText
 {
     /// <summary>The only addresses a shared text may contain: Filee's own.</summary>
-    public static readonly IReadOnlyList<string> AllowedUrls = ["https://filee.sh/", "https://github.com/KnifeLemon/"];
+    public static readonly IReadOnlyList<string> AllowedUrls = ["https://github.com/juanKuganda/Verto", "https://filee.sh/", "https://github.com/KnifeLemon/"];
 
     /// <summary>The checks every shared text gets, whatever the field: the problem's code and why, or null.</summary>
     public static (string Code, string Message)? Common(string text)
@@ -33,7 +33,7 @@ internal static partial class SharedText
         {
             var rest = text[match.Index..];
             if (!AllowedUrls.Any(allowed => rest.StartsWith(allowed, StringComparison.OrdinalIgnoreCase)))
-                return ("text.url", "has a link (only links to filee.sh are allowed)");
+                return ("text.url", "has a link (only links to the Verto repository or filee.sh are allowed)");
         }
         if (PersonalPath().IsMatch(text))
             return ("text.personal_path", "has a path of a computer's folders (C:\\Users\\…, /home/…)");
@@ -60,7 +60,7 @@ internal static partial class SharedText
 
     /// <summary>A built-in name's translation key (<c>preset.merge_pdf</c>, <c>profile.images</c>).</summary>
     public static string? NameKey(string text) =>
-        NameKeyPattern().IsMatch(text) ? null : "is not a name key of Filee's";
+        NameKeyPattern().IsMatch(text) ? null : "is not a name key of Verto's";
 
     [GeneratedRegex(@"^(preset|profile|group|tool)\.[a-z0-9_.]+$", RegexOptions.CultureInvariant)]
     private static partial Regex NameKeyPattern();
@@ -87,16 +87,13 @@ internal static partial class SharedText
     public static string? PageRange(string text) =>
         Conversion.PageRange.Check(text, null).IsValid ? null : "is not a page range like 1-3,5";
 
-    /// <summary>Tesseract languages, "+" between them ("eng", "chi_sim+eng").</summary>
+    /// <summary>OCR languages, "+" between them ("eng", "chi_sim+eng").</summary>
     public static string? OcrLanguages(string text) =>
         OcrPattern().IsMatch(text) ? null : "is not a list of OCR languages like eng or chi_sim+eng";
 
     [GeneratedRegex(@"^[a-z]{3}(_[a-z]{3,4})?(\+[a-z]{3}(_[a-z]{3,4})?){0,5}$", RegexOptions.CultureInvariant)]
     private static partial Regex OcrPattern();
 
-    /// <summary>"auto" or a language Whisper knows (<see cref="WhisperLanguages"/>).</summary>
-    public static string? SpokenLanguage(string text) =>
-        text == WhisperLanguages.Auto || WhisperLanguages.Find(text) is not null ? null : "is not a spoken language Filee knows";
 
     /// <summary>"auto" or a language code ("en", "pt-BR", "zh-Hant").</summary>
     public static string? LanguageCode(string text) =>
@@ -105,12 +102,6 @@ internal static partial class SharedText
     [GeneratedRegex(@"^(auto|[a-z]{2,3}([_\-][A-Za-z]{2,4})?)$", RegexOptions.CultureInvariant)]
     private static partial Regex LanguagePattern();
 
-    /// <summary>An upscaling model's id (the app downloads only the curated ones, by id).</summary>
-    public static string? ModelId(string text) =>
-        ModelPattern().IsMatch(text) ? null : "is not a model id";
-
-    [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9._\-]{0,79}$", RegexOptions.CultureInvariant)]
-    private static partial Regex ModelPattern();
 
     /// <summary>An Ollama model name ("llama3.1:8b", "library/qwen2.5"): never an address.</summary>
     public static string? OllamaModel(string text) =>
@@ -133,13 +124,13 @@ internal static partial class SharedText
     [GeneratedRegex(@"(?i)(author|artist|creator|copyright|rights|by-?line|owner|credit|contact|e-?mail|phone|address|gps|latitude|longitude|altitude|location|city|country|province)", RegexOptions.CultureInvariant)]
     private static partial Regex PersonalField();
 
-    /// <summary>"auto", a ratio ("16:9") or empty (<see cref="VideoCrop"/>).</summary>
+    /// <summary>Video cropping is out of scope in Verto: only empty is accepted, a shared preset that crops is refused.</summary>
     public static string? CropFrame(string text) =>
-        text.Length == 0 || VideoCrop.Crops(text) ? null : "is not a frame like 16:9 or auto";
+        text.Length == 0 ? null : "crops video, which Verto does not do";
 
-    /// <summary>A position of <see cref="VideoCrop.Positions"/>, or empty for the centre.</summary>
+    /// <summary>Video cropping is out of scope in Verto: only empty is accepted.</summary>
     public static string? CropPosition(string text) =>
-        VideoCrop.Positions.Contains(text) ? null : "is not a crop position like left or bottom-right";
+        text.Length == 0 ? null : "crops video, which Verto does not do";
 
     private static readonly char[] Unsafe = ['\\', '/', ':', '*', '?', '"', '<', '>', '|'];
 

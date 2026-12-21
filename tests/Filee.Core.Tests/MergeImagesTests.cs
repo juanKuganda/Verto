@@ -24,15 +24,14 @@ public class MergeImagesTests
         var merge = BuiltIn("merge-images");
         Assert.Equal("preset.merge_images", merge.NameKey);
         Assert.True(merge.JoinsImages);
-        Assert.False(merge.JoinsIntoOneMedia);
         Assert.Equal(BuiltInData.SameAsSource, merge.TargetFormat);
-        Assert.Equal("{name}_merged", merge.Output.FileNamePattern); // as "Merge videos": named after the first file
+        Assert.Equal("{name}_merged", merge.Output.FileNamePattern); // named after the first file
         Assert.Equal((ImageJoinDirection.Vertical, ImageJoinFit.SameSize, 0, "#FFFFFF"),
             (merge.Image.JoinDirection, merge.Image.JoinFit, merge.Image.JoinGap, merge.Image.JoinBackground));
 
         var back = BuiltInData.CreateProfiles().Single(p => p.Id == "images").BackPresetIds!;
-        Assert.Equal(8, back.Count);
-        Assert.Equal(["remove-background", "merge-images", "compress-image"], back[2..5]);
+        Assert.Equal(8, back.Count); // Verto back face, full at eight: no "zip-all" slice (archives are out of scope)
+        Assert.Equal(["remove-background", "remove-background-ai", "merge-images", "compress-image"], back[2..6]);
         // GIF is a front-face conversion; merging stays among the back-face edits.
         Assert.DoesNotContain("to-gif", back);
         Assert.Single(BuiltInData.CreatePresets(), p => p.Id == "to-gif");
@@ -44,7 +43,7 @@ public class MergeImagesTests
     [InlineData("png", true)]
     [InlineData("jpg", true)]
     [InlineData("pdf", false)]
-    [InlineData("mp4", false)]
+    [InlineData("docx", false)]
     public void Only_a_picture_target_merges_pictures(string target, bool merges)
     {
         Assert.Equal(merges, new Preset { TargetFormat = target, Image = { JoinIntoOne = true } }.JoinsImages);
@@ -76,7 +75,10 @@ public class MergeImagesTests
 
         Assert.True(SettingsMigrations.ApplyToLibrary(50, presets, profiles));
 
-        Assert.Equal(BuiltInData.ProfilesSchema58().Single(p => p.Id == "images").BackPresetIds, images.BackPresetIds);
+        // The schema 143 prune drops "zip-all"; schema 144 then puts the AI cut-out after "Cut out".
+        var expected = BuiltInData.ProfilesSchema58().Single(p => p.Id == "images").BackPresetIds!.Where(id => id != "zip-all").ToList();
+        expected.Insert(expected.IndexOf("remove-background") + 1, "remove-background-ai");
+        Assert.Equal(expected, images.BackPresetIds);
         // In the library after the media tools, as in a new one.
         Assert.Equal(presets.FindIndex(p => p.Id == "remove-metadata") + 1, presets.FindIndex(p => p.Id == "merge-images"));
         Assert.Single(presets, p => p.Id == "to-gif");
@@ -93,7 +95,7 @@ public class MergeImagesTests
 
         Assert.True(SettingsMigrations.ApplyToLibrary(50, presets, profiles));
 
-        Assert.Equal(["tool-crop", "to-gif", "merge-images", "merge-pdf", "zip-all"], images.BackPresetIds);
+        Assert.Equal(["tool-crop", "to-gif", "merge-images", "merge-pdf"], images.BackPresetIds); // "zip-all" is pruned (archives out of scope)
     }
 
     [Fact]
@@ -105,13 +107,21 @@ public class MergeImagesTests
         images.PresetIds = ["merge-images", "to-png"];
         images.BackPresetIds = [.. BackBefore53];
 
-        Assert.False(SettingsMigrations.ApplyToLibrary(50, presets, profiles));
-        Assert.Equal(BackBefore53, images.BackPresetIds);
+        // Only the schema 143 prune ("zip-all" leaves) and schema 144 (the AI cut-out after "Cut out") change
+        // anything; merge-images is not added to the back.
+        Assert.True(SettingsMigrations.ApplyToLibrary(50, presets, profiles));
+        var expected = BackBefore53.Where(id => id != "zip-all").ToList();
+        expected.Insert(expected.IndexOf("remove-background") + 1, "remove-background-ai");
+        Assert.Equal(expected, images.BackPresetIds);
+        Assert.DoesNotContain("merge-images", images.BackPresetIds);
 
-        // A full face the user laid out without GIF: nothing of theirs goes.
+        // A full face the user laid out without GIF: nothing of theirs goes, bar the pruned "zip-all".
         images.PresetIds = ["to-png"];
         images.BackPresetIds = [.. BackBefore53.Select(id => id == "to-gif" ? "to-bmp" : id)];
-        Assert.False(SettingsMigrations.ApplyToLibrary(50, presets, profiles));
+        Assert.True(SettingsMigrations.ApplyToLibrary(50, presets, profiles));
+        var expectedFull = BackBefore53.Select(id => id == "to-gif" ? "to-bmp" : id).Where(id => id != "zip-all").ToList();
+        expectedFull.Insert(expectedFull.IndexOf("remove-background") + 1, "remove-background-ai");
+        Assert.Equal(expectedFull, images.BackPresetIds);
         Assert.DoesNotContain("merge-images", images.BackPresetIds);
     }
 
@@ -212,10 +222,10 @@ public class MergeImagesTests
     public async Task A_target_the_joiner_cannot_write_fails_every_picture()
     {
         using var dir = new TempDir();
-        var joiner = new FakeImageJoiner { Unwritable = ["heic"] };
+        var joiner = new FakeImageJoiner { Unwritable = ["jxl"] };
         await using var queue = new JobQueue(new ConverterCatalog([joiner]));
         var preset = BuiltIn("merge-images").Clone();
-        preset.TargetFormat = "heic";
+        preset.TargetFormat = "jxl";
 
         var job = await Run(queue, [dir.File("a.png"), dir.File("b.png")], preset);
 

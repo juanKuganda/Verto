@@ -40,18 +40,18 @@ public class PaletteChipTipViewTests
         .Select(p => p.TargetFormat).ToHashSet();
 
     /// <summary>
-    /// Presets whose formats the "test-tips" converter sets: MP3 from audio in one step and from SVG only in three (a
+    /// Presets whose formats the "test-tips" converter sets: ODT from pictures in one step and from SVG only in three (a
     /// kind the summary leaves out), XLSX from four spreadsheets (a row with names left out), DOCX from two texts (nothing
     /// left out). No target is a source of another, so no route reaches further than these edges say.
     /// </summary>
     private static FakeConverter TipsConverter() => new("test-tips",
-        ("wav", "mp3"), ("flac", "mp3"), ("svg", "test-step-a"), ("test-step-a", "test-step-b"), ("test-step-b", "mp3"),
+        ("png", "odt"), ("jpg", "odt"), ("svg", "test-step-a"), ("test-step-a", "test-step-b"), ("test-step-b", "odt"),
         ("csv", "xlsx"), ("ods", "xlsx"), ("xlsm", "xlsx"), ("xltx", "xlsx"),
         ("md", "docx"), ("txt", "docx"));
 
     private static void AddTipPresets(Fixture f) => f.Store.Presets.AddRange(
     [
-        new() { Id = "test-tip-mp3", TargetFormat = "mp3" },
+        new() { Id = "test-tip-odt", TargetFormat = "odt" },
         new() { Id = "test-tip-xlsx", TargetFormat = "xlsx" },
         new() { Id = "test-tip-docx", TargetFormat = "docx" },
     ]);
@@ -116,102 +116,13 @@ public class PaletteChipTipViewTests
         ? string.Concat(inlines.OfType<Run>().Select(r => r.Text))
         : block.Text ?? "";
 
-    [AvaloniaTheory]
-    [InlineData("png", "single", false)]
-    [InlineData("png,mp4", "some", false)]
-    [InlineData("png,jpg", "all", false)]
-    [InlineData("jpg,jpeg", "single", false)]
-    [InlineData("mp4", null, false)]
-    [InlineData("", null, false)]
-    [InlineData("notice-unknown", null, false)]
-    [InlineData("png", "single", true)]
-    [InlineData("", null, true)]
-    public void Ordinary_notice_is_an_additional_row_in_a_runnable_chips_real_tip(string extensions, string? scope, bool fallback)
-    {
-        using var f = new Fixture(new OrdinaryConversionNoticeTests.Inputs());
-        using var vm = f.Page(new ToolbarProfile
-        {
-            Id = "notice-tip",
-            Extensions = extensions.Split(',', StringSplitOptions.RemoveEmptyEntries).ToList(),
-            IsFallback = fallback,
-            PresetIds = [],
-        });
-        using var view = new View(vm);
-        if (extensions == "notice-unknown")
-        {
-            vm.PaletteSearch = f.Loc.DisplayName(f.Preset("extract-frames-jpg"));
-            RenderTests.Pump();
-            var unknown = view.Chip("extract-frames-jpg");
-            var reason = ((PaletteChip)unknown.DataContext!).Reason;
-            Assert.NotNull(reason);
-            Assert.Equal(reason, View.Open(unknown).Content);
-            View.Close(unknown);
-            return;
-        }
-        var chip = view.Chip("extract-frames-jpg");
-        var model = Assert.IsType<PaletteChip>(chip.DataContext);
-        Assert.Null(model.Reason);
-        Assert.True(chip.IsEnabled);
-        Assert.Equal(1, chip.Opacity);
-        var tip = View.Open(chip);
-        var block = tip.GetVisualDescendants().OfType<TextBlock>().Single(b => b.Name == "TipOrdinaryConversionNotice");
-        Assert.Equal(scope is not null, block.IsEffectivelyVisible);
-        Assert.Equal(scope is null ? null : f.Loc["toolbar.chip_tip.ordinary_conversion." + scope], block.Text);
-        Assert.NotNull(Read(tip).Makes);
-        Assert.NotNull(Read(tip).WorksWith);
-        Assert.NotEmpty(Read(tip).Rows);
-        Assert.DoesNotContain("ordinary_conversion.", string.Join(" ", Read(tip).Lines));
-        View.Close(chip);
-        var preset = f.Preset("extract-frames-jpg");
-        Assert.True(vm.Insert(preset.Id, 0));
-        Assert.Contains(preset.Id, vm.SelectedProfile!.Profile.PresetIds);
-    }
-
-    [AvaloniaFact]
-    public void An_open_ordinary_tip_updates_and_clears_when_input_extensions_change()
-    {
-        using var f = new Fixture(new OrdinaryConversionNoticeTests.Inputs());
-        using var vm = f.PageWithPalette("png");
-        using var view = new View(vm);
-        var tipModel = Assert.IsType<PresetFormatTip>(((PaletteChip)view.Chip("extract-frames-jpg").DataContext!).Tip);
-        void Check(string? scope)
-        {
-            var chip = view.Chip("extract-frames-jpg");
-            var tip = View.Open(chip);
-            Assert.Same(tipModel, ((PaletteChip)chip.DataContext!).Tip);
-            var block = tip.GetVisualDescendants().OfType<TextBlock>().Single(b => b.Name == "TipOrdinaryConversionNotice");
-            Assert.Equal(scope is not null, block.IsEffectivelyVisible);
-            Assert.Equal(scope is null ? null : f.Loc["toolbar.chip_tip.ordinary_conversion." + scope], block.Text);
-            View.Close(chip);
-        }
-
-        Check("single");
-        vm.ExtensionTags!.AddCommand.Execute("mp4");
-        RenderTests.Pump();
-        Check("some");
-        vm.ExtensionTags.RemoveCommand.Execute(vm.ExtensionTags.Tags.Single(t => t.Value == "png"));
-        RenderTests.Pump();
-        Check(null);
-        vm.ExtensionTags.RemoveCommand.Execute(vm.ExtensionTags.Tags.Single());
-        RenderTests.Pump();
-        Check(null);
-        Assert.Equal(1, tipModel.BuildCount);
-    }
-
     [AvaloniaFact]
     public void Folder_and_missing_engine_chips_keep_only_their_reason_tip()
     {
         using var f = new Fixture();
-        using var vm = f.Page(new ToolbarProfile { Id = "folders", PresetIds = [] });
+        using var vm = f.PageWithPalette("png");
         using var view = new View(vm);
-        vm.PaletteSearch = f.Loc.DisplayName(f.Preset("extract-frames-jpg"));
-        RenderTests.Pump();
-        Assert.DoesNotContain(vm.Palette, c => c.PresetId == "extract-frames-jpg");
-        Assert.DoesNotContain(view.Chips, c => ((PaletteChip)c.DataContext!).PresetId == "extract-frames-jpg");
-
-        using var ordinary = f.PageWithPalette("png");
-        using var ordinaryView = new View(ordinary);
-        var chip = ordinaryView.Chip("extract-motion");
+        var chip = view.Chip("test-webp");
         var reason = ((PaletteChip)chip.DataContext!).Reason;
         Assert.NotNull(reason);
         Assert.Equal(reason, View.Open(chip).Content);
@@ -385,9 +296,9 @@ public class PaletteChipTipViewTests
         AddTipPresets(f);
         using var vm = f.PageWithPalette();
         using var view = new View(vm);
-        var preset = f.Preset("test-tip-mp3");
-        Assert.Equal(3, f.Catalog.CreatePlanner().Plan("svg", "mp3")!.Steps.Count);
-        Assert.Single(f.Catalog.CreatePlanner().Plan("wav", "mp3")!.Steps);
+        var preset = f.Preset("test-tip-odt");
+        Assert.Equal(3, f.Catalog.CreatePlanner().Plan("svg", "odt")!.Steps.Count);
+        Assert.Single(f.Catalog.CreatePlanner().Plan("png", "odt")!.Steps);
         var vector = f.Loc.Format("toolbar.chip_tip.kind", FormatLabels.Category(f.Loc, FormatCategory.Vector), 1);
         var kinds = ExpectedKinds(f, preset);
         var (hidden, footer) = ExpectedFooter(f, kinds);
@@ -396,7 +307,7 @@ public class PaletteChipTipViewTests
         var chip = view.Chip(preset.Id);
         var shown = Read(View.Open(chip));
         Assert.DoesNotContain(shown.Rows, r => r.Kind == vector);
-        Assert.Contains(shown.Rows, r => r.Kind.StartsWith(FormatLabels.Category(f.Loc, FormatCategory.Audio), StringComparison.Ordinal));
+        Assert.Contains(shown.Rows, r => r.Kind.StartsWith(FormatLabels.Category(f.Loc, FormatCategory.Image), StringComparison.Ordinal));
         Assert.Equal(f.Loc.Format("toolbar.chip_tip.more_shift", 1), shown.Footer);
         Assert.Equal(footer, shown.Footer);
 
@@ -409,35 +320,9 @@ public class PaletteChipTipViewTests
     }
 
     [AvaloniaFact]
-    public void T3_kinds_with_a_one_step_route_come_first_and_the_summary_shows_six()
+    public void T4_same_format_and_empty_chips_have_their_own_lines()
     {
-        // Eight kinds reach ODT in one step with one format each; Text reaches it only in two steps, with two formats.
-        var kindsConverter = new FakeConverter("test-kinds",
-            ("wav", "odt"), ("mp4", "odt"), ("png", "odt"), ("epub", "odt"), ("zip", "odt"), ("svg", "odt"),
-            ("ttf", "odt"), ("rtf", "odt"), ("txt", "test-mid-a"), ("md", "test-mid-a"), ("test-mid-a", "odt"));
-        using var f = new Fixture(kindsConverter);
-        f.Store.Presets.Add(new() { Id = "test-tip-odt", TargetFormat = "odt" });
-        using var vm = f.PageWithPalette();
-        using var view = new View(vm);
-        var kinds = ExpectedKinds(f, f.Preset("test-tip-odt"));
-        Assert.True(kinds.Count(k => k.Steps < 3) > 6);
-        var text = Assert.Single(kinds, k => k.Category == FormatCategory.Text);
-        Assert.Equal(2, text.Steps);
-        Assert.Contains(SummaryKinds(kinds), k => k.Formats.Count < text.Formats.Count);
-
-        AssertTip(f, view, "test-tip-odt");
-
-        var shown = Read(View.Open(view.Chip("test-tip-odt")));
-        Assert.Equal(6, shown.Rows.Count);
-        Assert.DoesNotContain(shown.Rows, r => r.Kind.StartsWith(FormatLabels.Category(f.Loc, FormatCategory.Text), StringComparison.Ordinal));
-        View.Close(view.Chip("test-tip-odt"));
-    }
-
-    [AvaloniaFact]
-    public void T4_same_format_folder_archive_and_empty_chips_have_their_own_lines()
-    {
-        var extra = new FakeConverter("test-folders", ("zip", FormatRegistry.Folder), ("7z", FormatRegistry.Folder));
-        using var f = new Fixture(extra);
+        using var f = new Fixture();
         using var vm = f.PageWithPalette();
         using var view = new View(vm);
 
@@ -446,27 +331,8 @@ public class PaletteChipTipViewTests
         Assert.Equal(f.Loc["toolbar.chip_tip.makes_same"], Read(View.Open(view.Chip("half-size"))).Makes);
         View.Close(view.Chip("half-size"));
 
-        // A folder: its name, no kind.
-        AssertTip(f, view, "extract");
-        var folder = Read(View.Open(view.Chip("extract")));
-        Assert.Equal(f.Loc["toolbar.chip_tip.makes_name"].Replace("{0}",
-            FormatLabels.Name(f.Loc, FormatRegistry.Get(FormatRegistry.Folder)), StringComparison.Ordinal), folder.Makes);
-        View.Close(view.Chip("extract"));
-
-        // Packed into one archive: the two head lines and "Any file", nothing else.
-        var pack = f.Preset("test-pack");
-        var packed = Read(View.Open(view.Chip(pack.Id)));
-        Assert.Equal(f.Loc.DisplayName(pack), packed.Title);
-        Assert.Equal(ExpectedMakes(f, pack), packed.Makes);
-        Assert.Equal(f.Loc["toolbar.chip_tip.any_file"], packed.AnyFile);
-        Assert.Null(packed.WorksWith);
-        Assert.Empty(packed.Rows);
-        Assert.Null(packed.Footer);
-        Assert.Equal([packed.Title!, packed.Makes!, packed.AnyFile!], packed.Lines);
-        View.Close(view.Chip(pack.Id));
-
         // Takes no format at all (an extensionless profile doesn't judge it): the reason, alone.
-        var empty = f.Preset("test-wav");
+        var empty = f.Preset("test-kml");
         Assert.Equal(PresetUse.Usable, ((PaletteChip)view.Chip(empty.Id).DataContext!).Use);
         Assert.DoesNotContain(FormatRegistry.Known, format => f.Availability.Check(empty, [format]) is null);
         var reason = Read(View.Open(view.Chip(empty.Id)));
@@ -483,17 +349,6 @@ public class PaletteChipTipViewTests
         using var view = new View(vm);
         AssertTip(f, view, "tool-crop");
         AssertTip(f, view, f.Store.Presets.First(p => p.Id.StartsWith("tool-pdf-", StringComparison.Ordinal)).Id);
-    }
-
-    [AvaloniaFact]
-    public void T4b_the_clip_tool_lists_the_videos_it_can_cut()
-    {
-        using var f = new Fixture(new FakeConverter("test-clipper", ("mp4", "mp4"), ("mkv", "mkv")));
-        using var vm = f.PageWithPalette();
-        using var view = new View(vm);
-        var clip = f.Store.Presets.First(p => p.IsClipTool);
-        Assert.Contains(FormatRegistry.Known, format => f.Availability.Check(clip, [format]) is null);
-        AssertTip(f, view, clip.Id);
     }
 
     [AvaloniaFact]
@@ -650,9 +505,9 @@ public class PaletteChipTipViewTests
     public void T5_a_dimmed_chip_keeps_its_reason_with_shift()
     {
         using var f = new Fixture();
-        using var vm = f.PageWithPalette("png", "mp4");
+        using var vm = f.PageWithPalette("png", "pdf");
         using var view = new View(vm);
-        var dimmed = view.Chip("test-mp4");
+        var dimmed = view.Chip("test-webp");
         var reason = ((PaletteChip)dimmed.DataContext!).Reason;
         Assert.NotNull(reason);
         var tip = View.Open(dimmed);
@@ -815,7 +670,7 @@ public class PaletteChipTipViewTests
     public void T11_chips_keep_the_default_tooltip_delays()
     {
         using var f = new Fixture();
-        using var vm = f.PageWithPalette("png", "mp4");
+        using var vm = f.PageWithPalette("png", "pdf");
         using var view = new View(vm);
         Assert.NotEmpty(view.Chips);
         Assert.All(view.Chips, chip =>
@@ -829,7 +684,7 @@ public class PaletteChipTipViewTests
     public void T12_only_a_format_tip_is_a_card()
     {
         using var f = new Fixture();
-        using var vm = f.PageWithPalette("png", "mp4");
+        using var vm = f.PageWithPalette("png", "pdf");
         using var view = new View(vm);
         Assert.True(view.Page.TryFindResource("SurfaceBrush", view.Page.ActualThemeVariant, out var surface));
 
@@ -844,7 +699,7 @@ public class PaletteChipTipViewTests
         Assert.Same(surface, card.Background);
         View.Close(formats);
 
-        var dimmed = view.Chip("test-mp4");
+        var dimmed = view.Chip("test-webp");
         var reason = View.Open(dimmed);
         Assert.IsType<string>(reason.Content);
         Assert.DoesNotContain("formats", reason.Classes);

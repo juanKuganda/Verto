@@ -87,7 +87,7 @@ public class HideToolTests
         var tool = Tool();
         Assert.True(tool.IsTool);
         Assert.True(tool.IsHideTool);
-        Assert.False(tool.IsCropTool || tool.IsClipTool);
+        Assert.False(tool.IsCropTool);
         Assert.Equal(("preset.hide", BuiltInData.SameAsSource, "{name}_hidden"), (tool.NameKey, tool.TargetFormat, tool.Output.FileNamePattern));
         Assert.Equal((HideStyle.Pixelate, HideTool.DefaultStrength), (tool.Image.HideStyle, tool.Image.HideStrength));
         Assert.Null(tool.Image.HiddenAreas);
@@ -348,14 +348,15 @@ public class HideToolTests
     [Fact]
     public void A_full_front_puts_it_on_the_back_and_a_full_donut_or_the_users_own_place_is_left_alone()
     {
-        // Front full: at the end of the back face (before "Compress into one archive") when that has room.
+        // Front full: at the end of the back face when that has room ("Compress into one archive" is gone).
         var (presets, profiles, images) = Version51();
         while (images.PresetIds.Count < ToolbarProfile.MaxSlices)
             images.PresetIds.Add("to-gif");
         images.BackPresetIds!.Remove("grayscale");
         SettingsMigrations.ApplyToLibrary(51, presets, profiles);
         Assert.DoesNotContain("tool-hide", images.PresetIds);
-        Assert.Equal("tool-hide", images.BackPresetIds[images.BackPresetIds.IndexOf("zip-all") - 1]);
+        Assert.Equal("tool-hide", images.BackPresetIds[^1]);
+        Assert.DoesNotContain("zip-all", images.BackPresetIds);
 
         // Both full: in the library only.
         (presets, profiles, images) = Version51();
@@ -365,7 +366,11 @@ public class HideToolTests
         var back = images.BackPresetIds!.ToList();
         Assert.True(SettingsMigrations.ApplyToLibrary(51, presets, profiles));
         Assert.Equal(front, images.PresetIds);
-        Assert.Equal(back, images.BackPresetIds);
+        // The back face is left as the user had it, minus the archive slice the Verto prune removes, plus
+        // the AI cut-out schema 144 puts after "Cut out" in the slot the prune freed.
+        var expectedBack = back.Where(id => id != "zip-all").ToList();
+        expectedBack.Insert(expectedBack.IndexOf("remove-background") + 1, "remove-background-ai");
+        Assert.Equal(expectedBack, images.BackPresetIds);
         Assert.Contains(presets, p => p.Id == "tool-hide");
 
         // Already on the donut where the user put it (a build of this branch): stays there.

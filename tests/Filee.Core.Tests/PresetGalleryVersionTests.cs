@@ -1,6 +1,8 @@
 // The lowest Filee a shared preset.json needs (#1530): 2.5.0, the first with the gallery, unless the file has a field,
 // format, extension or settings schema a later Filee added. 2.5.0 fails such a file (field.unknown and the like), so the
-// gallery must not list it as installable there.
+// gallery must not list it as installable there. A preset.json that targets a feature Verto removed (archive
+// options, a palette/model/data format, a chemistry/mind-map/video extension) is refused outright instead, with the
+// check's usual code, never derived a version and never a crash.
 
 using System.Text.Json.Nodes;
 using Filee.Core.Formats;
@@ -37,6 +39,13 @@ public sealed class PresetGalleryVersionTests
         return result.Derived!.MinVersion;
     }
 
+    private static void AssertRefused(JsonNode root, string code, string path)
+    {
+        var result = SharedBundleCheck.Check(GalleryFiles.Bytes(root));
+        Assert.False(result.Ok, "expected " + code);
+        Assert.Contains(result.Errors, e => e.Code == code && e.Path == path);
+    }
+
     [Fact]
     public void A_preset_with_only_the_fields_of_2_5_0_needs_2_5_0()
     {
@@ -52,21 +61,25 @@ public sealed class PresetGalleryVersionTests
     }
 
     [Theory]
-    [InlineData("media.turnUpright", "true")]
-    [InlineData("media.turnUpright", "false")] // 2.5.0 fails the field itself, whatever its value
-    [InlineData("media.clip.music.loop", "true")]
-    [InlineData("media.dvd", "null")]
     [InlineData("image.rasterColours", "\"Terrain\"")]
     [InlineData("image.rasterColours", "\"Off\"")]
     [InlineData("image.rasterBands", "\"Split\"")]
     [InlineData("image.rasterBands", "\"Off\"")]
-    [InlineData("archive.isoVolumeLabel", "\"BACKUP\"")]
-    [InlineData("archive.isoVolumeLabel", "\"\"")]
     public void A_preset_with_a_field_added_in_2_6_0_needs_2_6_0(string field, string value)
     {
         var root = AsTheFirstVersionWroteIt();
         PresetGalleryCheckTests.Set(root["presets"]![0]!.AsObject(), field, JsonNode.Parse(value));
         Assert.Equal("2.6.0", MinVersion(root));
+    }
+
+    [Theory]
+    [InlineData("\"BACKUP\"")]
+    [InlineData("\"\"")] // the field itself, even empty: the whole archive object is left out in Verto
+    public void A_preset_with_archive_options_is_refused_in_verto(string value)
+    {
+        var root = AsTheFirstVersionWroteIt();
+        PresetGalleryCheckTests.Set(root["presets"]![0]!.AsObject(), "archive.isoVolumeLabel", JsonNode.Parse(value));
+        AssertRefused(root, "field.left_out", "presets[0].archive");
     }
 
     [Theory]
@@ -91,23 +104,31 @@ public sealed class PresetGalleryVersionTests
     }
 
     [Theory]
-    [InlineData("gpl")]
-    [InlineData("smd")]
-    [InlineData("nex")]
-    public void A_preset_that_writes_a_format_added_in_2_6_0_needs_2_6_0(string target)
+    [InlineData("true")]
+    [InlineData("false")] // the field itself, as with the 2.6.0 and 2.7.0 ones
+    public void A_preset_with_remove_background_ai_needs_2_8_0(string value)
+    {
+        var root = AsTheFirstVersionWroteIt();
+        PresetGalleryCheckTests.Set(root["presets"]![0]!.AsObject(), "image.removeBackgroundAi", JsonNode.Parse(value));
+        Assert.Equal("2.8.0", MinVersion(root));
+    }
+
+    [Theory]
+    [InlineData("gpl")] // a palette, added in 2.6.0 and removed in Verto
+    [InlineData("smd")] // a game model
+    [InlineData("nex")] // a data format
+    public void A_preset_that_writes_a_format_verto_removed_is_refused(string target)
     {
         var root = AsTheFirstVersionWroteIt();
         root["presets"]![0]!["targetFormat"] = target;
-        Assert.Equal("2.6.0", MinVersion(root));
+        AssertRefused(root, "preset.target_unknown", "presets[0].targetFormat");
     }
 
     [Theory]
     [InlineData("hgt")] // a format added in 2.6.0
-    [InlineData("fa")]
     [InlineData("xlsb")]
     [InlineData("jsp")] // an extension added in 2.6.0 to a format 2.5.0 knew
     [InlineData("CXLOG")]
-    [InlineData("skill")]
     public void A_donut_with_an_extension_added_in_2_6_0_needs_2_6_0(string extension)
     {
         static ToolbarProfile Donut(params List<string> extensions) =>
@@ -117,8 +138,6 @@ public sealed class PresetGalleryVersionTests
     }
 
     [Theory]
-    [InlineData("mol")] // a format added in 2.7.0
-    [InlineData("xmind")]
     [InlineData("jsx")] // an extension added in 2.7.0 to a format 2.6.0 knew
     public void A_donut_with_an_extension_added_in_2_7_0_needs_2_7_0(string extension)
     {
@@ -134,12 +153,17 @@ public sealed class PresetGalleryVersionTests
         Assert.Equal("2.8.0", MinVersion(AsTheFirstVersionWroteIt(donut)));
     }
 
-    /// <summary>.trp (#1649) is a TS extension 2.6.0 refuses (profile.extension_unknown).</summary>
-    [Fact]
-    public void A_donut_with_trp_needs_2_7_0()
+    [Theory]
+    [InlineData("fa")] // a FASTA extension, added in 2.6.0 and removed in Verto
+    [InlineData("skill")]
+    [InlineData("mol")] // a chemistry format, added in 2.7.0
+    [InlineData("xmind")] // a mind map
+    [InlineData("trp")] // a TS video extension (#1649)
+    [InlineData("ts")]
+    public void A_donut_with_an_extension_verto_removed_is_refused(string extension)
     {
-        var donut = new ToolbarProfile { Id = "d", Name = "D", Extensions = ["mp4", "trp"], PresetIds = ["insta"], BackPresetIds = [] };
-        Assert.Equal("2.7.0", MinVersion(AsTheFirstVersionWroteIt(donut)));
+        var donut = new ToolbarProfile { Id = "d", Name = "D", Extensions = ["jpg", extension], PresetIds = ["insta"], BackPresetIds = [] };
+        AssertRefused(AsTheFirstVersionWroteIt(donut), "profile.extension_unknown", "profiles[0].extensions");
     }
 
     [Fact]
@@ -148,26 +172,6 @@ public sealed class PresetGalleryVersionTests
         var root = AsTheFirstVersionWroteIt();
         root["settingsSchema"] = SharedPresetVersions.Schemas[0].Schema + 1;
         Assert.Equal("2.6.0", MinVersion(root));
-    }
-
-    [Fact]
-    public void A_preset_with_clip_music_songs_needs_2_7_0()
-    {
-        var root = AsTheFirstVersionWroteIt();
-        PresetGalleryCheckTests.Set(root["presets"]![0]!.AsObject(), "media.clip.music.songs", JsonNode.Parse("[]"));
-        Assert.Equal("2.7.0", MinVersion(root));
-    }
-
-    [Theory]
-    [InlineData("Hap")]
-    [InlineData("HapAlpha")]
-    [InlineData("HapQ")]
-    public void A_preset_with_a_hap_video_codec_needs_2_7_0(string codec)
-    {
-        var root = AsTheFirstVersionWroteIt();
-        root["presets"]![0]!["targetFormat"] = "mov";
-        PresetGalleryCheckTests.Set(root["presets"]![0]!.AsObject(), "media.videoCodec", JsonValue.Create(codec));
-        Assert.Equal("2.7.0", MinVersion(root));
     }
 
     [Fact]
@@ -183,9 +187,11 @@ public sealed class PresetGalleryVersionTests
     [Fact]
     public void A_field_added_to_the_allow_list_says_which_filee_first_reads_it()
     {
-        // The allow-list of 2.5.0 had this many fields; one added since must be listed in SharedPresetVersions.Fields with
-        // the version it ships in, or the gallery lists presets with it as installable on Filee that fails them.
-        const int fieldsIn2_5_0 = 249;
-        Assert.Equal(fieldsIn2_5_0, SharedPresetRules.Paths(SharedPresetRules.BundleFields).Count() - SharedPresetVersions.Fields.Count);
+        // The allow-list had this many fields before the ones listed in SharedPresetVersions.Fields; one added since
+        // must be listed there with the version it ships in, or the gallery lists presets with it as installable on
+        // Filee that fails them. Verto's allow-list is smaller than 2.5.0's (the media, archive and CAD objects
+        // are single left-out tombstones now), so the baseline is Verto's, not 2.5.0's 249.
+        const int fieldsBeforeTheListedAdditions = 188;
+        Assert.Equal(fieldsBeforeTheListedAdditions, SharedPresetRules.Paths(SharedPresetRules.BundleFields).Count() - SharedPresetVersions.Fields.Count);
     }
 }

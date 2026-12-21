@@ -21,9 +21,6 @@ public sealed class PortableEngineTests : IDisposable
     {
         var components = EngineDownloads.ComponentsForRuntime(runtime);
         Assert.Contains("rhwp", components.Keys);
-        Assert.Contains("7zip", components.Keys);
-        Assert.Contains("pandoc", components.Keys);
-        Assert.Contains("calibre", components.Keys);
         Assert.DoesNotContain("vcruntime", components.Keys);
         Assert.DoesNotContain("ghostscript", components.Keys);
         foreach (var component in components.Values)
@@ -38,19 +35,6 @@ public sealed class PortableEngineTests : IDisposable
         Assert.Contains(arch, components["rhwp"].Url);
     }
 
-    [Theory]
-    [InlineData("osx-x64")]
-    [InlineData("osx-arm64")]
-    public void A_Mac_older_than_a_downloads_minimum_is_not_offered_it(string runtime)
-    {
-        // calibre 9 needs macOS 14; the other downloads run on macOS 13, Filee's minimum.
-        var ventura = EngineDownloads.ComponentsForRuntime(runtime, new Version(13, 6, 1));
-        Assert.DoesNotContain("calibre", ventura.Keys);
-        Assert.Contains("libreoffice", ventura.Keys);
-        Assert.Contains("pandoc", ventura.Keys);
-        Assert.Contains("calibre", EngineDownloads.ComponentsForRuntime(runtime, new Version(14, 0, 0)).Keys);
-        Assert.Equal(EngineDownloads.ComponentsForRuntime(runtime).Count, EngineDownloads.ComponentsForRuntime(runtime, new Version(26, 0)).Count);
-    }
 
     [Fact]
     public void Unknown_platforms_cannot_fall_back_to_Windows_downloads() =>
@@ -73,19 +57,6 @@ public sealed class PortableEngineTests : IDisposable
     {
         static IEnumerable<string> Names(IEnumerable<EnginePackage> packages) => packages.Select(p => p.Id + ":" + string.Join(',', p.Components));
         Assert.Equal(Names(EngineDownloads.Packages), Names(EngineDownloads.PackagesFor(RuntimeInformation.ProcessArchitecture)));
-        var arm64 = EngineDownloads.PackagesFor(Architecture.Arm64).Single(p => p.Id == "upscayl-bin");
-        var x64 = EngineDownloads.PackagesFor(Architecture.X64).Single(p => p.Id == "upscayl-bin");
-        if (OperatingSystem.IsWindows())
-        {
-            // The ARM64 app offers no upscaler download on Windows, so its Setup must not either.
-            Assert.Empty(arm64.Components);
-            Assert.False(EngineDownloads.CanDownload(arm64));
-            Assert.Contains("vcomp14", x64.Components);
-        }
-        else
-        {
-            Assert.Equal(x64.Components, arm64.Components);
-        }
     }
 
     [Theory]
@@ -101,15 +72,6 @@ public sealed class PortableEngineTests : IDisposable
         Assert.Equal(folder, EngineEnvironment.FolderWithPrograms(id, _root, windows: false));
         Assert.Equal(folder, EngineEnvironment.FolderWithPrograms(id, Path.Combine(folder, program), windows: false));
         Assert.Null(EngineEnvironment.FolderWithPrograms(id, _root, windows: true));
-    }
-
-    [Fact]
-    public void Unix_FFmpeg_requires_both_tools_in_the_same_folder()
-    {
-        File.WriteAllText(Path.Combine(_root, "ffmpeg"), "binary");
-        Assert.Null(EngineEnvironment.FolderWithPrograms("ffmpeg", _root, windows: false));
-        File.WriteAllText(Path.Combine(_root, "ffprobe"), "binary");
-        Assert.Equal(_root, EngineEnvironment.FolderWithPrograms("ffmpeg", _root, windows: false));
     }
 
     [Fact]

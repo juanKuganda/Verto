@@ -37,7 +37,7 @@ public sealed class IcnsConverter : IConverter, IImageTransformer
     private static IReadOnlyList<string> WriteIcon(ConversionStep step, IProgress<double>? progress, CancellationToken ct)
     {
         using var images = ImageReader.Read(step.InputPath, step.From, step.Preset, ct);
-        Metadata.RawExif.NoteMissingCameraJpeg(step.From, step.Preset, images, step.Notice);
+        ImageReader.NoteMissingCameraJpeg(step.From, step.Preset, images, step.Notice);
         // An icon holds one picture: the first page/frame, or the largest icon of an .ico.
         var master = ImageEncoder.SelectFrames(images, step.From, "icns")[0];
         ImageEncoder.ApplyOptions(master, step.Preset.Image, "icns");
@@ -77,7 +77,7 @@ public sealed class IcnsConverter : IConverter, IImageTransformer
         var entries = IcnsFile.Parse(File.ReadAllBytes(step.InputPath));
         var candidates = IcnsFile.Candidates(entries);
         if (candidates.Count == 0)
-            throw new InvalidDataException("The ICNS file contains no image Filee can read (only 1-bit or 8-bit palette icons).");
+            throw new InvalidDataException("The ICNS file contains no image Verto can read (only 1-bit or 8-bit palette icons).");
         progress?.Report(0.2);
 
         using var image = DecodeLargest(candidates, ct);
