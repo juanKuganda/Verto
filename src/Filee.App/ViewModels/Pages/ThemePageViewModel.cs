@@ -42,7 +42,7 @@ public sealed partial class ThemePageViewModel : ObservableObject, IDisposable
         }
         else
         {
-            Accent = Color.TryParse(theme.Accent, out var c) ? c : Colors.MediumPurple;
+            Accent = Color.TryParse(theme.Accent, out var c) ? c : Color.Parse(SoftPalette.DefaultAccent);
         }
         AccentHex = $"#{Accent.R:X2}{Accent.G:X2}{Accent.B:X2}";
         CornerRadius = theme.CornerRadius;
@@ -55,9 +55,9 @@ public sealed partial class ThemePageViewModel : ObservableObject, IDisposable
             new DonutItem { Id = "a", Label = "PNG" },
             new DonutItem { Id = "b", Label = "PDF" },
             new DonutItem { Id = "c", Label = "WEBP" },
-            new DonutItem { Id = "d", Label = "HWPX" },
+            new DonutItem { Id = "d", Label = "DOCX" },
             new DonutItem { Id = "e", Label = "JPG 70%", Caption = "JPG" },
-            new DonutItem { Id = "f", Label = "TIFF" },
+            new DonutItem { Id = "f", Label = "XLSX" },
         ];
         _loading = false;
         UiZoom.Changed += OnZoomChanged;

@@ -20,11 +20,17 @@ documents, PDFs, images, spreadsheets, and Markdown, all converted offline on th
 - **AI background removal** with RMBG-1.4 (BRIA), running offline on the CPU. The model is not bundled;
   it is downloaded once, only after explicit consent in the app, verified by SHA-256, and stays under
   BRIA's non-commercial licence.
-- **Per-user installer** (`Install-Verto.ps1` in the release bundle): no admin for a normal install,
-  Start Menu shortcut, Send To entry, Explorer context menu, and its own uninstall entry. The Windows 11
-  top-level menu is an optional extra step with one UAC prompt.
+- **Per-user installer** (`Install-Verto.ps1` in the release bundle, run with PowerShell 7): no admin
+  for a normal install, Start Menu shortcut, Send To entry, Explorer context menu, and its own
+  uninstall entry. The Windows 11 top-level menu is an optional extra step with one UAC prompt, in
+  bundles that include its package. The installer does not change PATH; the CLI runs by its full
+  path, `%LocalAppData%\Programs\Verto\cli\verto.cmd`.
 - Own data folders (`%APPDATA%\Verto`, `%LOCALAPPDATA%\Verto`), separate from Filee. Settings, presets,
   and the RMBG model are copied over from the old Juanvert folders on first run when they exist.
+- Downloads after install are only the two the user commands: the RMBG-1.4 model above, and an
+  engine explicitly requested with `verto engines install` or `verto engines download`. The
+  payload-only zip (`Verto-1.0-win-x64-payload.zip`) is not portable: running its `Verto.exe`
+  registers Verto's startup entry and Explorer menu.
 - Orange `#FF4D00` interface and the Verto V logo. Internal project and assembly names still say `Filee.*`
   on purpose, so the fork's history stays traceable; that does not make Verto a Filee product.
 

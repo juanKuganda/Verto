@@ -36,7 +36,7 @@ public class CleanScanPresetTests
     }
 
     [Fact]
-    public void Version_115_libraries_get_the_preset_after_pdf_a_on_no_donut()
+    public void Version_115_libraries_get_the_preset_in_new_library_position_on_no_donut()
     {
         var presets = BuiltInData.CreatePresets();
         var profiles = BuiltInData.CreateProfiles();
@@ -44,7 +44,11 @@ public class CleanScanPresetTests
 
         Assert.True(SettingsMigrations.ApplyToLibrary(115, presets, profiles));
 
-        Assert.Equal(presets.FindIndex(p => p.Id == BuiltInData.PdfAId) + 1, presets.FindIndex(p => p.Id == "clean-scan"));
+        // Schema 145 prunes the PDF/A preset this used to sit after, so the
+        // position is the new-library one and PDF/A is gone.
+        Assert.DoesNotContain(presets, p => p.Id == BuiltInData.PdfAId);
+        Assert.Equal(BuiltInData.CreatePresets().FindIndex(p => p.Id == "clean-scan"),
+            presets.FindIndex(p => p.Id == "clean-scan"));
         Assert.DoesNotContain(profiles, p => p.PresetIds.Contains("clean-scan") || p.BackPresetIds?.Contains("clean-scan") == true);
 
         // A library at the current version is left alone, so a preset the user deleted doesn't come back.

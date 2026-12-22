@@ -935,15 +935,23 @@ public sealed class CliTests : IDisposable
         var before = AiPolicy.DisablesAi;
         try
         {
+            // Verto's only AI preset is the RMBG cut-out; the upstream translate
+            // preset was removed with the translation engine and must never return.
             AiPolicy.DisablesAi = false;
             var (text, ids) = await Listed();
-            Assert.Contains("translate", text);
-            Assert.Contains("translate", ids);
+            Assert.Contains("remove-background-ai", text);
+            Assert.Contains("remove-background-ai", ids);
+            Assert.DoesNotContain("translate", text);
+            Assert.DoesNotContain("translate", ids);
 
             AiPolicy.DisablesAi = true;
             (text, ids) = await Listed();
+            Assert.DoesNotContain("remove-background-ai", text);
+            Assert.DoesNotContain("remove-background-ai", ids);
             Assert.DoesNotContain("translate", text);
             Assert.DoesNotContain("translate", ids);
+            // The plain (non-AI) cut-out and ordinary presets stay listed.
+            Assert.Contains("remove-background", ids);
             Assert.Contains("to-png", text);
             Assert.Contains("to-png", ids);
         }
@@ -989,14 +997,25 @@ public sealed class CliTests : IDisposable
     }
 
     [Fact]
-    public async Task Jpeg_xr_converts_on_windows_and_is_no_download_away_elsewhere()
+    public async Task Jpeg_xr_converts_on_windows_and_no_download_is_offered_anywhere()
     {
         var (code, output, _) = await Run("formats", "jxr");
 
         Assert.Equal(Cli.Success, code);
         Assert.Equal(OperatingSystem.IsWindows(), output.Contains("png, jpg", StringComparison.Ordinal));
-        // Elsewhere no download would help.
-        Assert.Equal(OperatingSystem.IsWindows(), output.Contains("optional engines", StringComparison.Ordinal));
+        // Verto offers no optional engine downloads on any platform, Windows included:
+        // JPEG XR is read by the bundled Windows codec or not at all.
+        Assert.DoesNotContain("optional engines", output);
+        (code, output, _) = await Run("formats", "jxr", "--json");
+        Assert.Equal(Cli.Success, code);
+        var formats = Result(output);
+        Assert.Empty(Strings(formats.GetProperty("withEngines")));
+        Assert.Empty(formats.GetProperty("needsEngines").EnumerateObject());
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Contains("png", Strings(formats.GetProperty("targets")));
+            Assert.Contains("jpg", Strings(formats.GetProperty("targets")));
+        }
     }
 
     [Fact]
@@ -1095,20 +1114,32 @@ public sealed class CliTests : IDisposable
     }
 
     [Fact]
-    public async Task Data_files_convert_to_each_other()
+    public async Task Data_formats_are_out_of_scope_and_refused_as_unknown()
     {
+        // Verto removed the data converters: JSON/YAML/TOML/XML are not known
+        // formats at all, as source or as target, and nothing is written.
         var json = Path.Combine(_folder, "config.json");
-        await File.WriteAllTextAsync(json, """{"name": "Filee", "ports": [80, 443]}""", TestContext.Current.CancellationToken);
+        await File.WriteAllTextAsync(json, """{"name": "Verto", "ports": [80, 443]}""", TestContext.Current.CancellationToken);
 
-        var (code, output, errors) = await Run("convert", json, "--to", "yaml");
+        var (code, _, errors) = await Run("convert", json, "--to", "yaml");
 
+        Assert.Equal(Cli.UsageError, code);
+        Assert.Contains("unknown format 'yaml'", errors);
+        Assert.False(File.Exists(Path.Combine(_folder, "config.yaml")));
+
+        foreach (var format in new[] { "json", "yaml", "toml", "xml" })
+        {
+            (code, _, errors) = await Run("formats", format);
+            Assert.Equal(Cli.UsageError, code);
+            Assert.Contains($"unknown format '{format}'", errors);
+        }
+
+        (code, var output, _) = await Run("formats", "--json");
         Assert.Equal(Cli.Success, code);
-        Assert.Equal("", errors);
-        Assert.Equal("name: Filee\nports:\n  - 80\n  - 443\n", await File.ReadAllTextAsync(Path.Combine(_folder, "config.yaml"), TestContext.Current.CancellationToken));
-
-        (code, output, _) = await Run("formats", "json");
-        Assert.Equal(Cli.Success, code);
-        Assert.Contains("yaml, toml, xml", output);
+        var ids = Result(output).GetProperty("formats").EnumerateArray()
+            .Select(f => f.GetProperty("id").GetString()).ToList();
+        foreach (var format in new[] { "json", "yaml", "toml", "xml" })
+            Assert.DoesNotContain(format, ids);
     }
 
     [Fact]
@@ -1203,8 +1234,12 @@ public sealed class CliTests : IDisposable
         return path;
     }
 
+    // Verto offers no optional engine packages (EngineDownloads.Packages is empty),
+    // so a converter named like a former upstream package ("pandoc", "ghostscript",
+    // "libreoffice", "tesseract") is just an unavailable converter: it must never
+    // produce a download hint. The tests below keep those names to lock that in.
     private static ControlledConverter Package(string package, bool available, params ConversionEdge[] edges) =>
-        new(EngineDownloads.Packages.Single(p => p.Id == package).ConverterIds[0], available, edges);
+        new(package, available, edges);
 
     private static JsonElement Result(string output)
     {
@@ -1467,17 +1502,25 @@ public sealed class CliTests : IDisposable
     }
 
     [Fact]
-    public async Task No_route_distinguishes_missing_packages_from_impossible_targets()
+    public async Task No_route_never_suggests_a_download_in_verto()
     {
+        Assert.Empty(EngineDownloads.Packages);
         var catalog = new ConverterCatalog([Package("pandoc", false, new ConversionEdge("md", "pptx"))]);
         var (code, output, errors) = await RunWith(catalog, "convert", Input("md"), "--to", "pptx", "--json");
         Assert.Equal(1, code);
         OnlyEvents(errors);
         Assert.Equal("failed", Assert.Single(Events(errors), e => e.GetProperty("event").GetString() == "file").GetProperty("state").GetString());
-        Hints(FileResultOf(output), "pandoc");
+        // A route that only a removed package could serve fails exactly like an
+        // impossible target: plain no-route, no engine named, nothing to download.
+        Hints(FileResultOf(output));
+        Assert.DoesNotContain("pandoc", FileResultOf(output).GetProperty("error").GetString() ?? "");
         (code, output, _) = await RunWith(catalog, "convert", Input("txt"), "--to", "xlsx", "--json");
         Assert.Equal(1, code);
         Hints(FileResultOf(output));
+        (_, output, _) = await RunWith(catalog, "formats", "md", "--json");
+        Assert.Empty(Strings(Result(output).GetProperty("targets")));
+        Assert.Empty(Strings(Result(output).GetProperty("withEngines")));
+        Assert.Empty(Result(output).GetProperty("needsEngines").EnumerateObject());
     }
 
     [Fact]
@@ -1492,28 +1535,26 @@ public sealed class CliTests : IDisposable
         var (_, output, _) = await RunWith(catalog, "formats", "md", "--json");
         var formats = Result(output);
         Assert.Equal(["html"], Strings(formats.GetProperty("targets")));
-        Assert.Equal(["pptx"], Strings(formats.GetProperty("withEngines")));
+        // Verto has no optional engines, so the optional list and its engine
+        // names are empty even though unavailable converters could serve pptx/png.
+        Assert.Empty(Strings(formats.GetProperty("withEngines")));
         var optional = Strings(formats.GetProperty("withEngines"));
         var needs = formats.GetProperty("needsEngines");
+        Assert.Empty(needs.EnumerateObject());
         var source = Input("md");
         foreach (var target in FormatRegistry.Known.Where(t => t.Writable && t.Id != "md"))
         {
             (_, output, _) = await RunWith(catalog, "convert", source, "--to", target.Id, "--json");
             var file = FileResultOf(output);
-            var hasHints = file.TryGetProperty("needsEngines", out var hints);
+            var hasHints = file.TryGetProperty("needsEngines", out _);
+            Assert.False(hasHints, $"target {target.Id} must not suggest an engine download");
             Assert.Equal(optional.Contains(target.Id), hasHints);
-            Assert.Equal(hasHints, needs.TryGetProperty(target.Id, out var listed));
-            if (hasHints)
-            {
-                Assert.NotEmpty(Strings(hints));
-                Hints(file, "pandoc");
-                Assert.Equal(Strings(hints), Strings(listed));
-            }
+            Assert.Equal(hasHints, needs.TryGetProperty(target.Id, out _));
         }
     }
 
     [Fact]
-    public async Task Formats_names_the_engines_each_optional_target_needs()
+    public async Task Formats_never_names_optional_engines_in_verto()
     {
         var catalog = new ConverterCatalog([
             new ControlledConverter("built-in", true, [new("md", "html")]),
@@ -1524,20 +1565,18 @@ public sealed class CliTests : IDisposable
         Assert.Equal(Cli.Success, code);
         var formats = Result(output);
         Assert.Equal(["html"], Strings(formats.GetProperty("targets")));
-        var optional = Strings(formats.GetProperty("withEngines"));
-        var needs = formats.GetProperty("needsEngines").EnumerateObject().ToDictionary(p => p.Name, p => Strings(p.Value));
-        Assert.Equal(optional.Order(), needs.Keys.Order());
-        Assert.Equal(["pandoc"], needs["pptx"]);
-        Assert.Equal(["pandoc"], needs["rtf"]);
-        Assert.Equal(["ghostscript"], needs["epub"]);
-        Assert.Equal(["ghostscript", "pandoc"], needs["odt"].Order().ToArray());
+        // Direct (pptx, rtf) and multi-step (epub, odt) targets behind unavailable
+        // former-package converters are not listed as a download away.
+        Assert.Empty(Strings(formats.GetProperty("withEngines")));
+        Assert.Empty(formats.GetProperty("needsEngines").EnumerateObject());
 
         (code, var text, _) = await RunWith(catalog, "formats", "md");
         Assert.Equal(Cli.Success, code);
-        var line = Assert.Single(text.Split('\n'), l => l.StartsWith("With optional engines: ", StringComparison.Ordinal));
-        Assert.Contains("pptx (pandoc)", line);
-        Assert.Contains("epub (ghostscript)", line);
-        Assert.Contains($"odt ({string.Join(", ", needs["odt"])})", line);
+        Assert.Contains("html", text);
+        Assert.DoesNotContain("optional engines", text);
+        Assert.DoesNotContain("pandoc", text);
+        Assert.DoesNotContain("ghostscript", text);
+        Assert.DoesNotContain("pptx", text);
     }
 
     [Fact]
@@ -1561,40 +1600,45 @@ public sealed class CliTests : IDisposable
     }
 
     [Fact]
-    public async Task Multi_step_failure_lists_all_missing_packages_once()
+    public async Task Multi_step_failure_suggests_no_packages_in_verto()
     {
+        // However the missing route is shaped (multi-step, direct, cheaper or
+        // dearer, either priority order), Verto names no package to download.
         var pandoc = Package("pandoc", false, new("md", "html"), new("rtf", "pptx"));
         var ghostscript = Package("ghostscript", false, new ConversionEdge("html", "rtf"));
         var source = Input("md");
         var (_, output, _) = await RunWith(new([pandoc, ghostscript]), "convert", source, "--to", "pptx", "--json");
-        Hints(FileResultOf(output), "pandoc", "ghostscript");
+        Hints(FileResultOf(output));
         ghostscript.Available = true;
         (_, output, _) = await RunWith(new([pandoc, ghostscript]), "convert", source, "--to", "pptx", "--json");
-        Hints(FileResultOf(output), "pandoc");
+        Hints(FileResultOf(output));
 
         var direct = Package("libreoffice", false, new ConversionEdge("md", "pptx", 40));
         var catalog = new ConverterCatalog([pandoc, ghostscript, direct]) { Priority = ["pandoc", "ghostscript", "libreoffice"] };
         (_, output, _) = await RunWith(catalog, "convert", source, "--to", "pptx", "--json");
-        Hints(FileResultOf(output), "pandoc");
+        Hints(FileResultOf(output));
         direct.Edges = [new("md", "pptx", 1)];
         (_, output, _) = await RunWith(catalog, "convert", source, "--to", "pptx", "--json");
-        Hints(FileResultOf(output), "libreoffice");
+        Hints(FileResultOf(output));
 
         var a = Package("pandoc", false, new ConversionEdge("md", "pptx"));
         var b = Package("libreoffice", false, new ConversionEdge("md", "pptx"));
         catalog = new([a, b]) { Priority = [b.Id, a.Id] };
         (_, output, _) = await RunWith(catalog, "convert", source, "--to", "pptx", "--json");
-        Hints(FileResultOf(output), "libreoffice");
+        Hints(FileResultOf(output));
         catalog.Priority = [a.Id, b.Id];
         (_, output, _) = await RunWith(catalog, "convert", source, "--to", "pptx", "--json");
-        Hints(FileResultOf(output), "pandoc");
+        Hints(FileResultOf(output));
     }
 
     [Fact]
-    public async Task Engine_hints_exclude_unsupported_and_nonpackage_converters()
+    public async Task Engine_hints_are_never_offered_in_verto()
     {
         var source = Input("md");
-        foreach (var id in new[] { "archive", "rhwp", "wic", "vision", "7zip", "h2orestart", "jre", "vcruntime" })
+        // Bundled, platform, runtime and former-package converters alike: none
+        // of them is a download Verto offers, so none may be suggested.
+        foreach (var id in new[] { "archive", "rhwp", "wic", "vision", "7zip", "h2orestart", "jre", "vcruntime",
+                                   "pandoc", "ghostscript", "libreoffice", "tesseract" })
         {
             var catalog = new ConverterCatalog([new ControlledConverter(id, false, [new("md", "pptx")])]);
             var (_, formats, _) = await RunWith(catalog, "formats", "md", "--json");
@@ -1612,8 +1656,9 @@ public sealed class CliTests : IDisposable
         var bridge = new ControlledConverter("built-in", true, [new("md", "html")]);
         var catalogWithBridge = new ConverterCatalog([bridge, Package("pandoc", false, new ConversionEdge("html", "pptx"))]);
         (_, failed, _) = await RunWith(catalogWithBridge, "convert", source, "--to", "pptx", "--json");
-        Hints(FileResultOf(failed), "pandoc");
-        // A cheaper missing non-package alternative must be filtered before choosing the route.
+        Hints(FileResultOf(failed));
+        // Even with an installed bridge to a missing former package, and in the
+        // full target sweep, no failure or listing suggests a download.
         await Optional_targets_and_failure_hints_agree();
     }
 
@@ -1699,17 +1744,17 @@ public sealed class CliTests : IDisposable
     }
 
     [Fact]
-    public async Task Engine_hints_follow_the_failed_operation()
+    public async Task No_engine_hints_for_any_failed_operation_in_verto()
     {
         var md = Input("md");
         var catalog = new ConverterCatalog([Package("ghostscript", false, new ConversionEdge("md", "md"))]);
         var (_, output, _) = await RunWith(catalog, "convert", md, "--to", "md", "--json");
-        Hints(FileResultOf(output), "ghostscript");
+        Hints(FileResultOf(output));
         AddPresets(new Preset { Id = "same", TargetFormat = "*" });
         (_, output, _) = await RunWith(catalog, "convert", md, "--preset", "same", "--json");
-        Hints(FileResultOf(output), "ghostscript");
+        Hints(FileResultOf(output));
         (_, output, _) = await RunWith(catalog, "formats", "md", "--json");
-        Assert.DoesNotContain("md", Strings(Result(output).GetProperty("withEngines")));
+        Assert.Empty(Strings(Result(output).GetProperty("withEngines")));
 
         // Intermediate PDF, TIFF and slideshow PNG requests discard final-output-only flags.
         var intermediateCases = new (Preset Preset, string Target)[] {
@@ -1727,7 +1772,7 @@ public sealed class CliTests : IDisposable
             var second = Path.Combine(_folder, "second.jpg");
             File.WriteAllText(second, "input");
             (_, output, _) = await RunWith(catalog, "convert", source, second, "--preset", preset.Id, "--json");
-            Assert.All(Result(output).GetProperty("files").EnumerateArray(), file => Hints(file, package));
+            Assert.All(Result(output).GetProperty("files").EnumerateArray(), file => Hints(file));
         }
 
         var imageJoiner = new ControlledConverter("joiner", true, []) { ReadsImages = false };
@@ -1735,7 +1780,7 @@ public sealed class CliTests : IDisposable
         AddPresets(merge);
         catalog = new([imageJoiner, Package("pandoc", false, new ConversionEdge("heic", "png")), Package("tesseract", false, new ConversionEdge("heic", "pdf", Ocr: true))]);
         (_, output, _) = await RunWith(catalog, "convert", Input("heic"), "--preset", merge.Id, "--json");
-        Hints(FileResultOf(output), "pandoc");
+        Hints(FileResultOf(output));
         // The image joiner cannot write the target. An ordinary package route is irrelevant.
         imageJoiner.ReadsImages = true;
         catalog = new([imageJoiner, Package("pandoc", false, new ConversionEdge("heic", "jpg"))]);
@@ -1746,6 +1791,8 @@ public sealed class CliTests : IDisposable
     [Fact]
     public async Task Engine_less_cli_discovery_is_verified()
     {
+        // Verto scope lock: no optional engine package is offered at all.
+        Assert.Empty(EngineDownloads.Packages);
         var packageIds = EngineDownloads.Packages.SelectMany(p => p.ConverterIds).ToHashSet();
         if (Environment.GetEnvironmentVariable("FILEE_753_VERIFY_NO_ENGINES") == "1")
         {

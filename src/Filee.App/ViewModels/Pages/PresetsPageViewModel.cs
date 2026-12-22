@@ -57,6 +57,7 @@ public sealed partial class PresetsPageViewModel : ObservableObject, IFitsWindow
         // Groups and tools convert nothing: they live on the donut only (Settings → Toolbar).
         foreach (var preset in store.Presets.Where(p => !p.IsGroup && !p.IsTool && FormatFields.IsShown(p, off)))
             Presets.Add(new PresetListItem(preset, loc));
+        VisiblePresets.CollectionChanged += (_, _) => OnPropertyChanged(nameof(ShowNoSearchResults));
         SelectedPreset = Presets.FirstOrDefault();
         PlacePresets = [.. BuiltInData.PlacePresets().Where(p => FormatFields.IsShown(p, off))
             .Select(p => new PresetListItem(p, loc))];
@@ -69,9 +70,18 @@ public sealed partial class PresetsPageViewModel : ObservableObject, IFitsWindow
 
     [ObservableProperty] private string _search = "";
 
-    partial void OnSearchChanged(string value) => VisiblePresets.Query = value;
+    partial void OnSearchChanged(string value)
+    {
+        VisiblePresets.Query = value;
+        OnPropertyChanged(nameof(ShowNoSearchResults));
+    }
 
-    [ObservableProperty] private PresetListItem? _selectedPreset;
+    /// <summary>A search that matches no preset: the list area says so instead of sitting blank.</summary>
+    public bool ShowNoSearchResults => Search.Trim().Length > 0 && VisiblePresets.Count == 0;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(DuplicateCommand), nameof(DeleteCommand))]
+    private PresetListItem? _selectedPreset;
     [ObservableProperty] private PresetEditorViewModel? _editor;
     [ObservableProperty] private SaveResult _saveResult;
     [ObservableProperty] private string? _saveError;
@@ -149,7 +159,9 @@ public sealed partial class PresetsPageViewModel : ObservableObject, IFitsWindow
         AddPreset(copy);
     }
 
-    [RelayCommand]
+    private bool HasSelection() => SelectedPreset is not null;
+
+    [RelayCommand(CanExecute = nameof(HasSelection))]
     private void Duplicate()
     {
         if (SelectedPreset is null)
@@ -161,7 +173,7 @@ public sealed partial class PresetsPageViewModel : ObservableObject, IFitsWindow
         AddPreset(copy);
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(HasSelection))]
     private async Task Delete()
     {
         if (SelectedPreset is null || _windows.Main is null)
@@ -177,7 +189,7 @@ public sealed partial class PresetsPageViewModel : ObservableObject, IFitsWindow
         SelectedPreset = Presets.Count == 0 ? null : Presets[Math.Clamp(index, 0, Presets.Count - 1)];
     }
 
-    /// <summary>Opens "Export for the gallery" with the chosen preset ticked.</summary>
+    /// <summary>Opens "Export preset.json" with the chosen preset ticked.</summary>
     [RelayCommand]
     private void ExportForGallery() => _windows.ShowGalleryExport(SelectedPreset?.Preset);
 

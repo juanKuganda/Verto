@@ -87,8 +87,9 @@ public sealed partial class UpdateService : ObservableObject
     }
 
     /// <param name="handler">Network access; tests pass a handler that simulates being offline.</param>
-    /// <param name="updatesEnabled">Tests only: exercise the inherited updater machinery without enabling it in the app.</param>
-    internal UpdateService(ILogger<UpdateService> log, HttpMessageHandler handler, bool updatesEnabled = true)
+    /// <param name="updatesEnabled">Tests only: exercise the inherited updater machinery without enabling it in the app.
+    /// Defaults to <see cref="UpdatesEnabled"/> (false): a caller that forgets the argument must not wake the updater.</param>
+    internal UpdateService(ILogger<UpdateService> log, HttpMessageHandler handler, bool updatesEnabled = false)
     {
         _log = log;
         _updatesEnabled = updatesEnabled;
@@ -336,8 +337,9 @@ public sealed partial class UpdateService : ObservableObject
     public event EventHandler<string>? UpdateFound;
 
     /// <summary>
-    /// True for published builds (the installer and the portable zip are published with <c>-p:FileeRelease=true</c>),
-    /// false when running from source. Keeps development builds out of the registry.
+    /// True for published builds (Release configuration, which the publish scripts use, carries the
+    /// FileeRelease assembly metadata from Filee.App.csproj), false when running from source in Debug.
+    /// Keeps development builds out of the registry.
     /// </summary>
     public static bool IsReleaseBuild =>
         typeof(UpdateService).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
@@ -1003,6 +1005,9 @@ public sealed partial class UpdateService : ObservableObject
     /// </summary>
     public bool CheckPendingFailure(string? dataDir = null)
     {
+        // No updater in Verto: a leftover marker from Filee is not ours to consume or report.
+        if (!_updatesEnabled)
+            return false;
         var markerPath = FailureMarkerPathOverride ?? Path.Combine(dataDir ?? UserDataStore.DefaultDirectory, ".update-failed");
         if (!File.Exists(markerPath))
             return false;

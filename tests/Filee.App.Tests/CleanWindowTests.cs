@@ -91,12 +91,12 @@ public class CleanWindowTests
         var loc = AppHost.Get<ILocalizer>();
         var clean = BuiltInData.CleanPresets().Single();
         var availability = new PresetAvailability(new ConverterCatalog([]), loc, []);
-        var (jpg, pdf, mp3) = (FormatRegistry.Get("jpg"), FormatRegistry.Get("pdf"), FormatRegistry.Get("mp3"));
+        var (jpg, pdf, docx) = (FormatRegistry.Get("jpg"), FormatRegistry.Get("pdf"), FormatRegistry.Get("docx"));
 
         Assert.Null(availability.Check(clean, [jpg]));
         Assert.Null(availability.Check(clean, [pdf]));
-        Assert.Null(availability.Check(clean, [mp3, jpg]));
-        Assert.Equal(loc["error.unsupported_source"], availability.Check(clean, [mp3]));
+        Assert.Null(availability.Check(clean, [docx, jpg]));
+        Assert.Equal(loc["error.unsupported_source"], availability.Check(clean, [docx]));
     }
 
     [AvaloniaFact]

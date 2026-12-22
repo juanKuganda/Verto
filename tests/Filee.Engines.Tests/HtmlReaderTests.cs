@@ -493,6 +493,10 @@ public class HtmlReaderTests(EngineFixture fx) : IClassFixture<EngineFixture>
         Assert.Equal("hwpx-writer", Assert.Single(planner.Plan("html", "hwpx")!.Steps).Converter.Id);
         Assert.Equal(["hwpx-writer", "rhwp"], planner.Plan("html", "pdf")!.Steps.Select(s => s.Converter.Id));
         Assert.Null(planner.Plan("html", "epub"));
+        // HTML → TXT/Markdown is direct through the built-in reader and writers, never the
+        // HWPX → Unhwp bridge (which moved table captions after their tables).
+        Assert.Equal("markdown", Assert.Single(planner.Plan("html", "txt")!.Steps).Converter.Id);
+        Assert.Equal("markdown", Assert.Single(planner.Plan("html", "md")!.Steps).Converter.Id);
     }
 
     [Fact]

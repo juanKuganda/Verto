@@ -1,5 +1,5 @@
-<!-- "Export for the gallery" (#1530), from the Presets page: tick presets (and choose a donut), see what the gallery's
-     check says, and save preset.json. No submission button: Juanvert has no gallery to submit to. -->
+<!-- "Export preset.json", from the Presets page: tick presets (and choose a donut), see the check's verdict,
+     and save preset.json to share. No submission button: Verto has no gallery to submit to. -->
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:Filee.App.ViewModels"

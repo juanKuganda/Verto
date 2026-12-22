@@ -1,7 +1,10 @@
-// Markdown → HTML/TXT and plain-text aliases → TXT, in-process without executing source scripts.
-// Markdown rendering uses Markdig (BSD-2-Clause) and works without any optional engine.
-// The HTML also serves as an intermediate step (Markdown → HTML → PDF / DOCX through LibreOffice), so local images
-// get absolute file URIs whenever the page is written away from the Markdown file.
+// Markdown → HTML/TXT, plain-text aliases → TXT, and HTML → TXT/Markdown, in-process without executing
+// source scripts. Markdown rendering uses Markdig (BSD-2-Clause) and works without any optional engine.
+// The HTML also serves as an intermediate step (Markdown → HTML → PDF / DOCX through the HWPX bridge), so
+// local images get absolute file URIs whenever the page is written away from the Markdown file. HTML is
+// read with the built-in HtmlReader and written with PlainTextWriter / MarkdownWriter: upstream Filee put
+// these two edges on the e-book converter, which Verto removed, and the HWPX → Unhwp bridge that replaced
+// them moved table captions after their tables and split nested tables out of their cells.
 
 using System.Globalization;
 using System.Net;
@@ -22,20 +25,25 @@ using Markdig.Syntax.Inlines;
 
 namespace Filee.Engines.Text;
 
-/// <summary>Markdown to HTML/TXT and plain text to UTF-8 TXT without external programs.</summary>
+/// <summary>Markdown to HTML/TXT, plain text to UTF-8 TXT, and HTML to TXT/Markdown without external programs.</summary>
 public sealed class MarkdownConverter : IConverter
 {
     public string Id => "markdown";
     public string DisplayName => "Text & Markdown (built-in)";
     public int MaxParallelism => 0;
 
-    // Cheaper than Pandoc's Markdown edges, so the built-in path wins for HTML and TXT.
-    public IReadOnlyList<ConversionEdge> Edges { get; } = [new("md", "html", 4), new("md", "txt", 5), new("txt", "txt", 4)];
+    // Cheaper than Pandoc's Markdown edges, so the built-in path wins for HTML and TXT. HTML → TXT/Markdown
+    // costs more than the Markdown edges but far less than the html → hwpx → txt/md bridge (10 + 10), so the
+    // direct reader and writers always win for a page.
+    public IReadOnlyList<ConversionEdge> Edges { get; } =
+        [new("md", "html", 4), new("md", "txt", 5), new("txt", "txt", 4), new("html", "txt", 10), new("html", "md", 10)];
 
     public EngineStatus GetStatus() => EngineStatus.Available(version: EngineVersions.Library("Markdig", typeof(Markdown)));
 
     public async Task<IReadOnlyList<string>> ConvertAsync(ConversionStep step, IProgress<double>? progress, CancellationToken cancellationToken)
     {
+        if (step.From == "html")
+            return await HtmlToTextAsync(step, progress, cancellationToken);
         var markdown = HwpxConverter.DecodeText(await File.ReadAllBytesAsync(step.InputPath, cancellationToken));
         progress?.Report(0.3);
         var output = step.Output.Allocate(step.To);
@@ -49,6 +57,32 @@ public sealed class MarkdownConverter : IConverter
             _ => throw new NotSupportedException(step.To),
         };
         await File.WriteAllTextAsync(output, content, new UTF8Encoding(encoderShouldEmitUTF8Identifier: step.To == "txt"), cancellationToken);
+        progress?.Report(1);
+        return [output];
+    }
+
+    /// <summary>
+    /// HTML → TXT/Markdown through the document model: the caption of a table comes before its table and a
+    /// nested table stays in its outer cell, as PlainTextWriter and MarkdownWriter write them. Pictures a
+    /// Markdown output keeps go into its "_files" folder, unless the preset leaves pictures out; only
+    /// pictures from the page's own folder are read (HtmlReader, DocumentFiles).
+    /// </summary>
+    private static async Task<IReadOnlyList<string>> HtmlToTextAsync(
+        ConversionStep step, IProgress<double>? progress, CancellationToken cancellationToken)
+    {
+        var media = Path.Combine(step.WorkDirectory, "html-media-" + Guid.NewGuid().ToString("N")[..8]);
+        var document = await Task.Run(() => HtmlReader.Read(step.InputPath, media), cancellationToken);
+        progress?.Report(0.6);
+        cancellationToken.ThrowIfCancellationRequested();
+        var output = step.Output.Allocate(step.To);
+        if (output is null)
+            return [];
+        var content = step.To == "txt"
+            ? PlainTextWriter.Write(document)
+            : MarkdownWriter.Write(document,
+                step.Preset.Document.LeaveOutPictures ? _ => null : new MarkdownPictures(output, step.Output, step.WorkDirectory).Add);
+        await File.WriteAllTextAsync(output, content,
+            new UTF8Encoding(encoderShouldEmitUTF8Identifier: step.To == "txt"), cancellationToken);
         progress?.Report(1);
         return [output];
     }

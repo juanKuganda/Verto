@@ -101,7 +101,7 @@ public class ReleaseNotesTests
     [AvaloniaFact] // the check publishes its answer on the UI thread
     public async Task The_check_leaves_a_beta_without_the_pre_release_flag_out_of_the_notes()
     {
-        var updates = new UpdateService(NullLogger<UpdateService>.Instance, new Releases(withBeta: true));
+        var updates = new UpdateService(NullLogger<UpdateService>.Instance, new Releases(withBeta: true), updatesEnabled: true);
 
         Assert.True(await updates.RefreshAsync(announce: false));
 
@@ -115,7 +115,7 @@ public class ReleaseNotesTests
     [AvaloniaFact] // the check publishes its answer on the UI thread
     public async Task The_check_reads_the_notes_of_every_newer_release()
     {
-        var updates = new UpdateService(NullLogger<UpdateService>.Instance, new Releases());
+        var updates = new UpdateService(NullLogger<UpdateService>.Instance, new Releases(), updatesEnabled: true);
 
         Assert.True(await updates.RefreshAsync(announce: false));
 

@@ -1,5 +1,6 @@
 // Decides whether a preset can run for a set of files and why not — used to grey out donut slices.
 
+using Filee.Core.Ai;
 using Filee.Core.Conversion;
 using Filee.Core.Formats;
 using Filee.Core.Localization;
@@ -72,6 +73,10 @@ public sealed class PresetAvailability
     /// </summary>
     public OrdinaryConversion OrdinaryConversionFor(Preset preset, IReadOnlyList<FileFormat> formats) =>
         OrdinaryConversion.None;
+
+    /// <summary>Ghostscript is not offered in Verto, so this is false unless a converter registers it.</summary>
+    private bool GhostscriptAvailable() =>
+        _catalog.All.Any(c => c.Id == "ghostscript" && _catalog.StatusOf(c).IsAvailable);
 
     private EnginePackageState? PackageEnabling(Func<RoutePlanner, bool> possible, Func<EnginePackageState, RoutePlanner> plannerFor) =>
         _packages.FirstOrDefault(p => !p.IsInstalled && possible(plannerFor(p)));
@@ -152,14 +157,6 @@ public sealed class PresetAvailability
 
         if (preset.IsTool)
         {
-            if (preset.Id == "tool-sheet-studio")
-            {
-                // The studio's renderer is gone (SpreadsheetPrintService is a stub for now), so
-                // the preset stays in the library but cannot run yet.
-                return new(PresetUse.Unusable,
-                    _loc[formats.Count > 0 && formats.All(format => format.Id == "xlsx")
-                        ? "error.no_route" : "error.unsupported_source"]);
-            }
             if (preset.Id.StartsWith("tool-pdf-", StringComparison.Ordinal))
                 return formats.Count > 0 && formats.All(f => f.Id == "pdf")
                     ? new(PresetUse.Usable, null)
@@ -171,6 +168,27 @@ public sealed class PresetAvailability
 
         if (formats.Count == 0)
             return new(PresetUse.Unusable, _loc["error.unsupported_source"]);
+
+        // "Remove background with AI": only through the RMBG engine, never an ordinary picture-to-PNG
+        // route. Without the model it needs that one download first (the donut slice stays clickable
+        // and opens the consent window; see RadialViewModel), and resize/grayscale would be silently
+        // ignored by the converter, so that combination is refused outright.
+        if (preset.Image.RemoveBackgroundAi)
+        {
+            if (preset.Image.RmbgAiHasIgnoredOptions)
+                return new(PresetUse.Unusable, _loc["error.rmbg_options_unsupported"]);
+            if (preset.TargetFormat != "png")
+                return new(PresetUse.Unusable, _loc["error.no_route"]);
+            bool CouldRun(RoutePlanner planner) => formats.Any(f =>
+                RmbgModel.SourceFormats.Contains(f.Id) || planner.CanConvert(f.Id, "png"));
+            if (!CouldRun(installedPlanner()))
+                return new(PresetUse.Unusable, _loc["error.unsupported_source"]);
+            if (!RmbgModel.IsDownloaded)
+                return new(PresetUse.NeedsPackage, _loc["error.rmbg_model_missing"]);
+            return formats.Any(f => installedPlanner().Plan(f.Id, "png", removeBackgroundAi: true) is not null)
+                ? new(PresetUse.Usable, null)
+                : new(PresetUse.Unusable, _loc["error.no_route"]);
+        }
 
         // Resizing, greyscale, trimming or squeezing a file into its own format needs a picture: an MP3 or a ZIP has none.
         if (preset.TargetFormat == BuiltInData.SameAsSource && preset.Image.EditsPicture)
@@ -240,15 +258,18 @@ public sealed class PresetAvailability
                 : new(PresetUse.Unusable, _loc["error.no_route"]);
         }
 
-        // PDF/A of PDFs needs a PDF archiver (Ghostscript, not registered as a converter in Juanvert): without
-        // one they would only be copied. Other files are converted with a notice that the PDF isn't PDF/A.
+        // Grayscale of a PDF needs Ghostscript, which Verto does not offer: refuse before the job
+        // instead of copying the PDF in colour. Pictures to a grayscale PDF go through ImageMagick.
+        if (preset.Image.Grayscale && preset.TargetFormat == "pdf" && formats.All(f => f.Id == "pdf")
+            && !GhostscriptAvailable())
+            return new(PresetUse.Unusable, _loc["error.grayscale_needs_ghostscript"]);
+
+        // PDF/A of PDFs needs a PDF archiver (Ghostscript, not offered in Verto): without one they
+        // would only be copied, so say that plainly. Other files are converted with a notice that
+        // the PDF isn't PDF/A. A renamed copy of the removed built-in lands here too.
         static bool Archives(RoutePlanner planner) => planner.Includes("ghostscript");
         if (preset.TargetFormat == "pdf" && preset.Document.PdfA && formats.All(f => f.Id == "pdf") && !Archives(installedPlanner()))
-        {
-            return packageEnabling(Archives) is { } archiver
-                ? new(PresetUse.NeedsPackage, _loc.Format("engine.reason.needs_package", archiver.Name))
-                : new(PresetUse.Unusable, _loc["error.no_route"]);
-        }
+            return new(PresetUse.Unusable, _loc["notice.pdfa_needs_ghostscript"]);
 
         var merge = preset.Pdf.MergeIntoSingle && preset.TargetFormat == "pdf";
         var turns = preset.Image.TurnsOrMirrors;

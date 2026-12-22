@@ -32,6 +32,8 @@ software. Each component remains under its own license.
 | pypandoc-hwpx (Pandoc AST mapping and package layout in `Filee.Engines/Hwp/Hwpx`, incl. the `blank.hwpx` reference document) | MIT, Copyright (c) 2024 pypandoc-hwpx Contributors | https://github.com/msjang/pypandoc-hwpx |
 | Microsoft.Extensions.* | MIT | https://github.com/dotnet/runtime |
 | System.Formats.Nrbf (reads Paint.NET .pdn files) | MIT | https://github.com/dotnet/runtime |
+| System.Security.Cryptography.Pkcs (PDF signing support pulled in by PDFsharp; pinned to a fixed version in `Directory.Packages.props`) | MIT | https://github.com/dotnet/runtime |
+| .NET runtime (self-contained publish: the runtime is redistributed inside the release bundle, so no .NET install is needed) | MIT | https://github.com/dotnet/runtime |
 
 libuiohook (the native input hook inside SharpHook) is the fork https://github.com/TolikPylypchuk/libuiohook, licensed
 under the GNU LGPL-3.0 (`COPYING.LESSER.md` in its repository). Verto loads SharpHook's unmodified build of it
@@ -83,9 +85,15 @@ is not used and not shipped.
 
 ## Fonts and icons
 
+The Noto fonts are not committed to git. They are fetched at build time by `build/fetch-fonts.ps1`
+(pinned by SHA-256) and embedded into the app at publish time; `build/verto-release.ps1` runs that
+fetch as its first step and `build/verto-publish.ps1` refuses to publish without the fonts, so the
+release bundle does ship them. A build made without fetching them falls back to system fonts and is
+not a release build.
+
 | Component | License | Project |
 |---|---|---|
-| Noto Sans, Noto Sans Arabic, Noto Sans JP, Noto Sans KR, Noto Sans SC, Noto Sans Devanagari, Noto Sans Thai, Noto Sans Bengali | SIL Open Font License 1.1 | https://github.com/notofonts |
+| Noto Sans, Noto Sans Arabic, Noto Sans JP, Noto Sans KR, Noto Sans SC, Noto Sans Devanagari, Noto Sans Thai, Noto Sans Bengali (fetched at build time, embedded in the release bundle) | SIL Open Font License 1.1 | https://github.com/notofonts |
 | Test fonts in `tests/Filee.Engines.Tests/Fonts` (subsets of Noto Sans and Noto Sans KR; not shipped) | SIL Open Font License 1.1 | see `OFL.txt` in that folder |
 | Material Design Icons (Pictogrammers) | Apache-2.0 | https://pictogrammers.com |
 | Lucide (the System, Light and Dark icons on the Theme page) | ISC | https://lucide.dev |

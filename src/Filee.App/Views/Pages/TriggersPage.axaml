@@ -53,6 +53,10 @@
       </WrapPanel>
     </StackPanel>
 
+    <Border Classes="card" IsVisible="{Binding !HasGestures}">
+      <TextBlock Classes="muted" TextWrapping="Wrap" Text="{DynamicResource triggers.empty}" />
+    </Border>
+
     <ItemsControl ItemsSource="{Binding Gestures}">
       <ItemsControl.ItemsPanel>
         <ItemsPanelTemplate>

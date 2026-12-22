@@ -41,12 +41,12 @@ Di luar tabel itu, anggap tidak didukung. Verto tidak mengklaim ratusan format s
 - **Mode Akurasi Word** (opsional, mati secara default): konversi DOCX ke PDF memakai Microsoft Word yang sudah terpasang di PC lewat COM, sehingga layout hasil persis seperti di Word. Default tetap mesin bawaan rhwp. Bila Word tidak terpasang atau prosesnya gagal, Verto otomatis kembali ke rhwp dan memberi tahu pengguna. Makro selalu dimatikan, dan file asli tidak pernah disentuh: yang dibuka Word adalah salinan sementara read-only.
 - **Hapus Background AI**: segmentasi foto memakai model RMBG-1.4 (BRIA) yang berjalan lokal di CPU lewat ONNX Runtime. Model ini **tidak dibundel** di installer, zip rilis, maupun repo ini. Unduhan pertama hanya terjadi sesudah persetujuan eksplisit di dalam aplikasi, sekitar 168 MB dari Hugging Face `briaai/RMBG-1.4`, diverifikasi dengan SHA-256, dan sesudah itu fitur berjalan offline penuh. Foto tidak pernah diunggah. Lisensi model RMBG-1.4 adalah **non-komersial**: pemakaian pribadi boleh, pemakaian komersial wajib perjanjian lisensi tersendiri dengan BRIA. Mode hapus latar polos untuk tanda tangan, stempel, dan logo tetap tersedia berdampingan dan tidak memakai model ini.
 - **Folder data sendiri** di `%APPDATA%\Verto` dan `%LOCALAPPDATA%\Verto`, tidak berbagi pengaturan dengan Filee asli. Saat pertama jalan, Verto menyalin pengaturan, preset, dan model RMBG dari folder Juanvert lama (nama Verto sebelumnya) bila ada, tanpa menghapus folder lama, jadi tidak perlu mengunduh ulang model.
-- **Integrasi Explorer**: menu klik kanan "Konversi dengan Verto", menu Send To, dan shortcut Start Menu, semuanya per-user dan bernama Verto, tidak menyentuh registrasi Filee asli.
+- **Integrasi Explorer**: menu klik kanan "Konversi dengan Verto" dan "Bersihkan dengan Verto" (yang kedua hanya untuk gambar dan PDF), menu Send To, dan shortcut Start Menu, semuanya per-user dan bernama Verto, tidak menyentuh registrasi Filee asli.
 - Antarmuka oranye `#FF4D00`, versi 1.0.
 
 ## Install (untuk pengguna)
 
-Syarat: Windows x64. Paket rilis bersifat self-contained, jadi **tidak perlu memasang .NET** untuk menjalankannya. Ada dua jalur:
+Syarat: Windows x64 dan **PowerShell 7** (perintah `pwsh`) untuk menjalankan installer. Paket rilis bersifat self-contained, jadi **tidak perlu memasang .NET** untuk menjalankannya. Ada dua jalur:
 
 ### 1. Bundle installer (disarankan)
 
@@ -58,10 +58,10 @@ pwsh -ExecutionPolicy Bypass -File .\Install-Verto.ps1
 
 Installer ini per-user: memasang Verto ke `%LocalAppData%\Programs\Verto`, membuat shortcut Start Menu dan Send To, mendaftarkan menu klik kanan klasik (di Windows 11 muncul di "Show more options"), dan menulis entri uninstall sendiri. Tanpa opsi tambahan, installer tidak butuh admin dan tidak menulis apa pun di luar profil pengguna.
 
-Opsi yang tersedia:
+Opsi yang tersedia (menu tingkat atas Windows 11 hanya bila bundle yang kamu unduh memang menyertakan paketnya; `PANDUAN-INSTALL.md` di dalam zip menyebutkannya, dan bundle yang dibuat dengan `-SkipWin11Menu` tidak menyertakannya, installer akan menolak `-Win11Menu` dengan jelas):
 
 ```powershell
-# Menu tingkat atas Windows 11 (satu prompt UAC) plus ikon Desktop
+# Menu tingkat atas Windows 11 (satu prompt UAC, bila paketnya ada di bundle) plus ikon Desktop
 pwsh -ExecutionPolicy Bypass -File .\Install-Verto.ps1 -Win11Menu -DesktopIcon
 
 # Lihat dulu apa yang akan dilakukan, tanpa mengubah apa pun
@@ -77,11 +77,22 @@ Catatan jujur soal keamanan: Verto tidak ditandatangani sertifikat Authenticode 
 
 Unduh `Verto-1.0-win-x64.zip`, ekstrak ke folder mana pun. Isinya folder `Verto-1.0-win-x64` berisi `Install-Verto.ps1`, `PANDUAN-INSTALL.md`, `SHA256SUMS.txt`, dan payload aplikasi di `app\`. Ikuti `PANDUAN-INSTALL.md` di dalamnya, atau langsung pasang per-user seperti jalur bundle installer di atas. File `Verto-1.0-win-x64.zip.sha256` yang diterbitkan di samping zip bisa dipakai memeriksa hash unduhan dengan `Get-FileHash`.
 
-Tanpa memasang pun Verto bisa dicoba langsung dari `app\Verto.exe` hasil ekstrak, tapi tanpa shortcut dan menu klik kanan. Integrasi Explorer untuk pemasangan tetap bisa didaftarkan dari clone source dengan:
+Tanpa memasang pun Verto bisa dicoba langsung dari `app\Verto.exe` hasil ekstrak, tapi itu **bukan mode portable**: menjalankan `Verto.exe` mendaftarkan startup dan menu klik kanan Verto sendiri dan memakai data di `%APPDATA%\Verto`. Integrasi Explorer untuk pemasangan tetap bisa didaftarkan dari clone source dengan:
 
 ```powershell
 pwsh -ExecutionPolicy Bypass -File build\verto-integrate.ps1
 ```
+
+### Command line (CLI)
+
+Installer tidak mengubah PATH. Jalankan CLI dengan path penuhnya:
+
+```powershell
+& "$env:LocalAppData\Programs\Verto\cli\verto.cmd" help
+& "$env:LocalAppData\Programs\Verto\verto-cli.exe" version
+```
+
+`cli\verto.cmd` adalah shim ke `verto-cli.exe`. Kalau mau perintah `verto` saja, tambahkan folder `%LocalAppData%\Programs\Verto\cli` ke PATH user sendiri.
 
 ## Cara pakai singkat
 
@@ -89,16 +100,17 @@ pwsh -ExecutionPolicy Bypass -File build\verto-integrate.ps1
 2. Seret file ke jendela Verto. Menu donut menampilkan format tujuan yang tersedia untuk file itu.
 3. Jatuhkan file ke format tujuan. Hasil konversi ditulis di samping file asal, atau di folder keluaran yang diatur di pengaturan.
 
-Semua konversi berjalan di PC sendiri. Satu-satunya unduhan yang mungkin terjadi adalah model RMBG-1.4, dan itu pun hanya sesudah kamu menyetujuinya secara eksplisit di aplikasi.
+Semua konversi berjalan di PC sendiri. Unduhan sesudah install hanya dua, keduanya atas perintahmu sendiri: model RMBG-1.4 (hanya sesudah persetujuan eksplisit di aplikasi), dan engine yang kamu minta sendiri lewat CLI `verto engines install` atau `verto engines download` (mis. rhwp). Verto tidak mengecek update dan tidak mengunduh apa pun sendiri.
 
 ## Build dari source
 
-Syarat: .NET SDK 10 (lihat `global.json`) dan PowerShell 7 untuk mengambil engine rhwp.
+Syarat: .NET SDK 10 (lihat `global.json`) dan PowerShell 7. Engine rhwp dan font Noto diambil saat build (keduanya terpin SHA-256; font tertanam di aplikasi saat publish, dan publish menolak jalan bila font belum di-fetch).
 
 ```powershell
 git clone https://github.com/juanKuganda/Verto.git
 cd Verto
 pwsh build/fetch-engines.ps1 -Only rhwp
+pwsh build/fetch-fonts.ps1
 dotnet build Filee.slnx -c Release
 dotnet test tests/Filee.Core.Tests/Filee.Core.Tests.csproj -c Release --no-build
 ```
@@ -120,7 +132,7 @@ Publish payload saja, tanpa installer, tetap bisa:
 pwsh -ExecutionPolicy Bypass -File build/verto-publish.ps1 -Zip
 ```
 
-Hasilnya folder portable self-contained di `Releases/Verto-1.0-win-x64` beserta zip payload-only `Verto-1.0-win-x64-portable.zip`. Aplikasi hasil publish tidak butuh .NET SDK untuk dijalankan.
+Hasilnya folder payload self-contained di `Releases/Verto-1.0-win-x64` beserta zip payload-only `Verto-1.0-win-x64-payload.zip`. Payload ini **bukan portable**: menjalankan `Verto.exe` darinya mendaftarkan startup dan menu klik kanan Verto dan memakai data di `%APPDATA%\Verto`. Aplikasi hasil publish tidak butuh .NET SDK untuk dijalankan.
 
 ## Dokumentasi
 

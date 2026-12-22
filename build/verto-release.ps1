@@ -3,7 +3,8 @@
   Verto: satu perintah untuk membuat zip rilis publik Windows x64.
 
 .DESCRIPTION
-  Orkestrasi tiga langkah yang sudah ada, tanpa mengubah perilakunya:
+  Orkestrasi langkah yang sudah ada, tanpa mengubah perilakunya:
+    0. build/fetch-fonts.ps1            font Noto (tertanam saat publish)
     1. build/verto-publish.ps1          publish self-contained win-x64
     2. build/verto-build-explorer-menu.ps1
                                         DLL + paket sparse menu Win11
@@ -23,8 +24,9 @@
                               supaya pengunduh bisa memverifikasi unduhan
 
   Ini zip rilis untuk dibagikan. Zip payload-only dari
-  verto-publish.ps1 -Zip namanya Verto-1.0-win-x64-portable.zip dan isinya
-  berbeda (tanpa installer), sengaja dibedakan supaya tidak tertukar.
+  verto-publish.ps1 -Zip namanya Verto-1.0-win-x64-payload.zip dan isinya
+  berbeda (tanpa installer, dan bukan portable: payload mendaftarkan
+  startup/menu saat dijalankan), sengaja dibedakan supaya tidak tertukar.
 
   Yang SENGAJA tidak dilakukan skrip ini:
     - Tidak memasang apa pun, tidak menulis registry/shortcut/PATH, dan
@@ -46,14 +48,18 @@
       bundle sebelum dizip) dibiarkan sesudah selesai untuk diperiksa;
       hapus manual bila sudah tidak perlu, dan pindahkan/ganti nama
       folder itu sebelum menjalankan rilis versi yang sama lagi.
-    - Tidak memakai -RegisterIntegration pada publish: integrasi
-      didaftarkan installer dengan nama Verto, bukan aplikasi sendiri.
+    - Publish selalu memakai -p:FileeRelease=true supaya aplikasi
+      mendaftarkan startup Verto sendiri saat jalan; installer saja
+      tidak menulis entri Run.
 
   Prasyarat sama dengan langkah-langkahnya: PowerShell 7, .NET SDK, dan
-  engines/rhwp sudah di-fetch. Zig terpin diunduh sendiri oleh
-  build/verto-build-explorer-menu.ps1 ke build/.cache bila belum ada.
-  Skrip memeriksa prasyarat lain di awal, sebelum publish yang lama
-  dimulai.
+  engines/rhwp sudah di-fetch. Font Noto di-fetch skrip ini sendiri
+  (build/fetch-fonts.ps1) sebagai langkah pertama sebelum publish,
+  karena font tertanam saat build dan publish menolak jalan tanpanya.
+  Zig terpin diunduh sendiri oleh build/verto-build-explorer-menu.ps1 ke
+  build/.cache bila belum ada (unduhan build-time sekitar 97 MB, terpin
+  SHA-256; hanya bila menu Win11 tidak dilewati). Skrip memeriksa
+  prasyarat lain di awal, sebelum publish yang lama dimulai.
 
 .PARAMETER SkipWin11Menu
   Lewati menu tingkat atas Windows 11: tidak butuh unduhan Zig, zip rilis tetap
@@ -101,19 +107,16 @@ $bundleFinal = Join-Path $bundleRoot $releaseName
 $zip = Join-Path $OutputRoot "$releaseName.zip"
 $zipSums = "$zip.sha256"
 
-function Resolve-SourceFile([string]$plain, [string]$newName) {
-    # File .new adalah kandidat rename yang belum diaktifkan; nama polos
-    # menang bila sudah diaktifkan. Keduanya tidak ada = berhenti.
+function Resolve-SourceFile([string]$plain) {
     $plainPath = Join-Path $PSScriptRoot $plain
     if (Test-Path -LiteralPath $plainPath) { return $plainPath }
-    $newPath = Join-Path $PSScriptRoot $newName
-    if (Test-Path -LiteralPath $newPath) { return $newPath }
-    throw "Tidak ketemu: $plainPath maupun $newPath"
+    throw "Tidak ketemu: $plainPath"
 }
 
-$publishScript = Resolve-SourceFile 'verto-publish.ps1' 'verto-publish.ps1.new'
-$explorerScript = Resolve-SourceFile 'verto-build-explorer-menu.ps1' 'verto-build-explorer-menu.ps1.new'
-$bundleScript = Resolve-SourceFile 'verto-build-installer.ps1' 'verto-build-installer.ps1.new'
+$fontsScript = Resolve-SourceFile 'fetch-fonts.ps1'
+$publishScript = Resolve-SourceFile 'verto-publish.ps1'
+$explorerScript = Resolve-SourceFile 'verto-build-explorer-menu.ps1'
+$bundleScript = Resolve-SourceFile 'verto-build-installer.ps1'
 
 # Periksa semua prasyarat dan tabrakan nama SEBELUM publish dimulai,
 # supaya kegagalan murah tidak ditemukan sesudah publish yang lama.
@@ -138,6 +141,8 @@ else { $bundleArgs += @('-ExplorerMenuDir', $explorerDir) }
 # Objek, bukan array bersarang: @(@(...)) di PowerShell ter-flatten satu
 # tingkat, sehingga langkah pertama terbaca per huruf ("P", "u", ...).
 $steps = @(
+    [pscustomobject]@{ What = 'Fetch font Noto (tertanam saat publish)'; Script = $fontsScript;
+        Args = @() },
     [pscustomobject]@{ What = 'Publish paket mandiri win-x64'; Script = $publishScript;
         Args = @('-Version', $Version, '-OutputRoot', $publishRoot) }
 )
@@ -158,7 +163,7 @@ if ($DryRun) {
         Write-Host "           pwsh -ExecutionPolicy Bypass -File $($step.Script) $($step.Args -join ' ')"
     }
     Write-Host '[DryRun] Lalu folder bundle diganti nama jadi nama rilis dan dizip; SHA256SUMS.txt di dalam bundle dibuat langkah 3.'
-    Write-Host '[DryRun] Prasyarat lolos: PowerShell 7, dotnet, engines/rhwp, tidak ada tabrakan nama. Zig diunduh langkah menu bila belum ada.'
+    Write-Host '[DryRun] Prasyarat lolos: PowerShell 7, dotnet, engines/rhwp, tidak ada tabrakan nama. Font Noto di-fetch langkah 0; Zig diunduh langkah menu bila belum ada di build/.cache.'
     return
 }
 
@@ -177,7 +182,18 @@ foreach ($step in $steps) { Invoke-Step $step.What $step.Script $step.Args }
 # benar-benar ada, dan identitas lama tidak boleh ikut.
 $requiredFiles = @('Install-Verto.ps1', 'PANDUAN-INSTALL.md', 'SHA256SUMS.txt',
     'app\Verto.exe', 'app\verto-cli.exe',
+    'app\onnxruntime.dll', 'app\pdfium.dll', 'app\unhwp.dll',
+    'app\libSkiaSharp.dll', 'app\libHarfBuzzSharp.dll',
     'app\engines\rhwp\rhwp.exe', 'app\LICENSE', 'app\THIRD-PARTY-NOTICES.md')
+if (@(Get-ChildItem -LiteralPath (Join-Path $bundleSetup 'app') -Filter 'Magick.Native*.dll').Count -eq 0) {
+    throw 'Bundle tidak lengkap, hilang: app\Magick.Native*.dll. Zip tidak dibuat.'
+}
+foreach ($junk in @('*.lib', '*.pdb')) {
+    $junkFound = @(Get-ChildItem -LiteralPath (Join-Path $bundleSetup 'app') -Recurse -File -Filter $junk)
+    if ($junkFound.Count -gt 0) {
+        throw "Bundle mengandung $($junkFound.Count) file $junk yang seharusnya dibuang publish (mis. $($junkFound[0].Name)). Zip tidak dibuat."
+    }
+}
 if (-not $SkipWin11Menu) {
     $requiredFiles += @('app\VertoExplorerMenu.dll', 'app\VertoExplorerMenu.msix')
 }
@@ -198,7 +214,7 @@ Write-Host "`n== Zip rilis =="
 Rename-Item -LiteralPath $bundleSetup -NewName $releaseName
 Compress-Archive -LiteralPath $bundleFinal -DestinationPath $zip
 $zipHash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-Set-Content -LiteralPath $zipSums -Encoding ascii -Value "$zipHash  $releaseName.zip"
+[IO.File]::WriteAllText($zipSums, "$zipHash  $releaseName.zip`n", [Text.Encoding]::ASCII) # LF saja: sha256sum -c menolak nama file ber-CR
 $zipSize = (Get-Item -LiteralPath $zip).Length
 Write-Host ("Zip rilis : {0}  ({1:N1} MB)" -f $zip, ($zipSize / 1MB))
 Write-Host "SHA-256   : $zipHash"
@@ -215,6 +231,5 @@ Uji sebelum dibagikan (ekstrak zip ke folder lain dulu, lalu):
   pwsh -ExecutionPolicy Bypass -File .\$releaseName\Install-Verto.ps1 -DryRun
 Pasang per-user di PC pengguna (tanpa admin, tanpa UAC):
   pwsh -ExecutionPolicy Bypass -File .\$releaseName\Install-Verto.ps1
-Menu tingkat atas Windows 11 adalah langkah terpisah (satu UAC):
-  pwsh -ExecutionPolicy Bypass -File .\$releaseName\Install-Verto.ps1 -Win11Menu
+$(if ($SkipWin11Menu) { 'Zip ini TANPA menu tingkat atas Windows 11 (-SkipWin11Menu): jangan janjikan menu itu untuk zip ini; installer -Win11Menu akan menolak dengan jelas. Menu klik kanan klasik tetap terpasang.' } else { "Menu tingkat atas Windows 11 adalah langkah terpisah (satu UAC):`n  pwsh -ExecutionPolicy Bypass -File .\$releaseName\Install-Verto.ps1 -Win11Menu" })
 "@

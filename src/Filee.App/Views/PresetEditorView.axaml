@@ -201,6 +201,8 @@
         </WrapPanel>
         <TextBlock Classes="caption" TextWrapping="Wrap" IsVisible="{Binding RemoveBackgroundAi}"
                    Text="{DynamicResource presets.remove_background_ai_hint}" />
+        <TextBlock Classes="caption danger" TextWrapping="Wrap" Text="{Binding RmbgOptionsError}"
+                   IsVisible="{Binding RmbgOptionsError, Converter={x:Static ObjectConverters.IsNotNull}}" />
         <StackPanel Spacing="6" IsVisible="{Binding RemoveBackground}">
           <DockPanel>
             <TextBlock DockPanel.Dock="Right" Text="{Binding BackgroundTolerance}" FontWeight="SemiBold" />

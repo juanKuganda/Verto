@@ -1,6 +1,7 @@
 // Text that needs shaping: Arabic, Hebrew, the Indic scripts, Thai, ... (issues #185 Gujarati and #202 Arabic).
-//  * Documents → PDF: rhwp draws such text unshaped, so a document with it goes to LibreOffice, or is refused with that
-//    reason when LibreOffice is missing (ComplexScripts finds the text, RhwpConverter's PDF edges are Unshaped).
+//  * Documents → PDF: rhwp draws such text unshaped, so a document with it is refused with that reason
+//    (ComplexScripts finds the text, RhwpConverter's PDF edges are Unshaped). LibreOffice, which used to
+//    take such documents, went with the Fase 1 scope cut.
 //  * PDF → DOCX / TXT: the reader takes ActualText, keeps marks with their letters in content-stream order, reads
 //    right-to-left words and lines from the right and marks such paragraphs right to left.
 // The PDFs are written glyph by glyph (GlyphPdfBuilder) the way the shaping engines leave them.
@@ -55,26 +56,9 @@ public class ComplexScriptTests(EngineFixture fx) : IClassFixture<EngineFixture>
         Assert.Null(ComplexScripts.FindInFile(Text("plain.md", "# Title\n\nC:\\users\\me and &#169; 2026"), "md"));
         Assert.Null(ComplexScripts.FindInFile(Text("binary.hwp", "ignored"), "hwp"));
 
-        // Web archives: the HTML part, quoted-printable here, as Chrome saves it.
-        const string Mhtml = "MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=\"b\"\r\n\r\n--b\r\n" +
-                             "Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n" +
-                             "<p>=E0=AA=B8=E0=AB=8C=E0=AA=B0=E0=AA=BE</p>\r\n--b--\r\n";
-        Assert.Equal("Gujarati", ComplexScripts.FindInFile(Text("page.mhtml", Mhtml), "mhtml"));
-        Assert.Null(ComplexScripts.FindInFile(Text("plain.mhtml", Mhtml.Replace("=E0=AA=B8=E0=AB=8C=E0=AA=B0=E0=AA=BE", "Hello")), "mhtml"));
-
-        // OFD: the text of the pages (an official document in Uyghur), not the resource names.
-        string Ofd(string name, string text)
-        {
-            var path = Path.Combine(folder, name);
-            using var zip = ZipFile.Open(path, ZipArchiveMode.Create);
-            using (var writer = new StreamWriter(zip.CreateEntry("Doc_0/Pages/Page_0/Content.xml").Open()))
-                writer.Write($"<ofd:Page xmlns:ofd=\"http://www.ofdspec.org/2016\"><ofd:TextCode X=\"0\" Y=\"4\">{text}</ofd:TextCode></ofd:Page>");
-            using (var writer = new StreamWriter(zip.CreateEntry("Doc_0/PublicRes.xml").Open()))
-                writer.Write("<Res><Font ID=\"1\" FontName=\"UKIJ Tuz مرحبا\"/></Res>");
-            return path;
-        }
-        Assert.Equal("Arabic", ComplexScripts.FindInFile(Ofd("uyghur.ofd", "ئۇيغۇرچە ھۆججەت"), "ofd"));
-        Assert.Null(ComplexScripts.FindInFile(Ofd("chinese.ofd", "电子发票（普通发票）"), "ofd"));
+        // Web archives (mhtml) and OFD are not scanned: their converters went with the Fase 1 scope cut,
+        // so FindInFile finds nothing in them even when the text needs shaping.
+        Assert.Null(ComplexScripts.FindInFile(Text("page.mhtml", "<p>સૌરાષ્ટ્ર</p>"), "mhtml"));
 
         // Presentations: the slides, in every PowerPoint variant (a macro-enabled template too).
         string Slides(string name, string text)
@@ -252,10 +236,13 @@ public class ComplexScriptTests(EngineFixture fx) : IClassFixture<EngineFixture>
     }
 
     [Fact]
-    public async Task A_gujarati_document_goes_to_libreoffice_or_is_refused_with_the_reason()
+    public async Task A_gujarati_document_is_refused_with_the_reason()
     {
+        // LibreOffice used to take such documents; since the Fase 1 scope cut rhwp is the only
+        // document-to-PDF route and it refuses text it cannot shape.
         var available = fx.Converters.Where(c => fx.Catalog.StatusOf(c).IsAvailable).Select(c => c.Id).ToHashSet();
-        Assert.SkipUnless(available.Contains("rhwp") || available.Contains("libreoffice"), "neither rhwp nor LibreOffice is available");
+        Assert.SkipUnless(available.Contains("rhwp"), "rhwp is not available");
+        Assert.DoesNotContain("libreoffice", available);
         var builder = new DocxBuilder();
         builder.Paragraph(DocxBuilder.P(DocxBuilder.R("સૌરાષ્ટ્ર ઘરખેડ ગણોત વહીવટ")));
         var docx = builder.Save(Path.Combine(fx.NewFolder(), "gujarati.docx"));
@@ -263,16 +250,9 @@ public class ComplexScriptTests(EngineFixture fx) : IClassFixture<EngineFixture>
         var job = await fx.ConvertAsync([docx], new Preset { TargetFormat = "pdf" });
 
         var file = Assert.Single(job.Files);
-        if (available.Contains("libreoffice"))
-        {
-            Assert.Equal(FileState.Done, file.State);
-        }
-        else
-        {
-            Assert.Equal(FileState.Failed, file.State);
-            Assert.Equal("error.needs_shaping", file.ErrorKey);
-            Assert.Equal("Gujarati", file.ErrorDetail);
-        }
+        Assert.Equal(FileState.Failed, file.State);
+        Assert.Equal("error.needs_shaping", file.ErrorKey);
+        Assert.Equal("Gujarati", file.ErrorDetail);
     }
 
     // ───────────────────────── Reading PDFs ─────────────────────────

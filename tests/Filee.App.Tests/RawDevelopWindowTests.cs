@@ -3,6 +3,7 @@
 // for all pictures or one each, Save converting with them, Skip, Esc, a RAW that can't be read, Save to preset; opened
 // from the preset editor's Camera RAW card (Use these settings goes back to the editor); the card itself.
 
+using System.Globalization;
 using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
@@ -651,7 +652,7 @@ public sealed class RawDevelopWindowTests : IDisposable
         var store = new UserDataStore(folder);
         var preset = Preset();
         store.Presets.Add(preset);
-        Directory.CreateDirectory(Path.Combine(folder, "presets.json.tmp")); // writing the library fails
+        Directory.CreateDirectory(Path.Combine(folder, "presets.json")); // a folder there: writing the library fails
         var vm = new RawDevelopViewModel([Dng("shot.dng")], preset, loc, store, (_, _) => { });
         var window = new RawDevelopWindow { DataContext = vm };
         window.Show();
@@ -1127,7 +1128,9 @@ public sealed class RawDevelopWindowTests : IDisposable
             Wait(() => !vm.IsReading);
             Press(window, cancel ? Avalonia.Input.Key.Escape : Avalonia.Input.Key.Enter);
             Assert.False(window.IsVisible);
-            Assert.Equal(cancel ? $"{loc["raw.contrast"]} +10" : $"{loc["raw.exposure"]} +0.50 EV · {loc["raw.contrast"]} +10", editor.RawSummary);
+            // The exposure's decimal mark is the user's (CurrentCulture), not always a dot.
+            var exposure = 0.5.ToString("0.00", CultureInfo.CurrentCulture);
+            Assert.Equal(cancel ? $"{loc["raw.contrast"]} +10" : $"{loc["raw.exposure"]} +{exposure} EV · {loc["raw.contrast"]} +10", editor.RawSummary);
             Assert.Equal(jobs, conversions.Jobs.Count);
         }
         finally
@@ -1204,7 +1207,8 @@ public sealed class RawDevelopWindowTests : IDisposable
             var editor = new PresetEditorViewModel(Preset(new RawDevelopOptions { Contrast = 30, Exposure = -0.5 }), loc);
             // Ordinal: a culture's comparison ignores the marks.
             Assert.Contains($"{loc["raw.contrast"]} \u200E+30\u200E", editor.RawSummary, StringComparison.Ordinal);
-            Assert.Contains("\u200E−0.50 EV\u200E", editor.RawSummary, StringComparison.Ordinal);
+            var exposure = 0.5.ToString("0.00", CultureInfo.CurrentCulture);
+            Assert.Contains($"\u200E−{exposure} EV\u200E", editor.RawSummary, StringComparison.Ordinal);
         }
         finally
         {

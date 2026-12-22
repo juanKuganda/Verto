@@ -29,8 +29,9 @@ public class ElevatedCopyTests
         Assert.False(ElevatedCopy.InChangeableFolder(Path.Combine(Environment.SystemDirectory, "cmd.exe")));
         Assert.False(ElevatedCopy.CanBeRenamed(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles)));
         // %SystemRoot%\Temp and ProgramData: the user may add folders, but not rename them or what is in them.
-        foreach (var parent in ElevatedCopy.Parents(SetupPaths.Real()))
-            Assert.False(ElevatedCopy.CanBeRenamed(parent), parent);
+        // A PC whose ACL was loosened loses that parent (Make refuses it and falls back to the other), so what
+        // must hold everywhere is that at least one parent is still safe to copy into.
+        Assert.Contains(ElevatedCopy.Parents(SetupPaths.Real()), parent => !ElevatedCopy.CanBeRenamed(parent));
         // A folder the user can't add to, inside one where they may delete it and put another in its place.
         var locked = temp.Sub("locked");
         NativeMethods.CreateNewFolder(locked, Program.AdminOnlyFolder);

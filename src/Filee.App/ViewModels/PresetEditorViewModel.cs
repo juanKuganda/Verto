@@ -397,7 +397,7 @@ public sealed partial class PresetEditorViewModel : ObservableObject
     }
 
     [ObservableProperty, NotifyPropertyChangedFor(nameof(ShowPercent), nameof(ShowLongEdge), nameof(ShowWidth), nameof(ShowCustom), nameof(ShowMinShortEdge), nameof(ShowResizeFilter))]
-    [NotifyPropertyChangedFor(nameof(CustomSizeError), nameof(IsValid))]
+    [NotifyPropertyChangedFor(nameof(CustomSizeError), nameof(RmbgOptionsError), nameof(IsValid))]
     private Choice<ResizeMode> _resize;
 
     [ObservableProperty] private Choice<ImageRotation> _rotation;
@@ -568,9 +568,9 @@ public sealed partial class PresetEditorViewModel : ObservableObject
                 KeepColorProfile = value;
         }
     }
-    [ObservableProperty] private bool _grayscale;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(RmbgOptionsError), nameof(IsValid))] private bool _grayscale;
     [ObservableProperty] private bool _removeBackground;
-    [ObservableProperty] private bool _removeBackgroundAi;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(RmbgOptionsError), nameof(IsValid))] private bool _removeBackgroundAi;
 
     // The plain-background cut-out and the AI cut-out are two different tools; a preset uses at most one.
     partial void OnRemoveBackgroundChanged(bool value)
@@ -895,7 +895,16 @@ public sealed partial class PresetEditorViewModel : ObservableObject
     private static double SizeLimit(decimal? megabytes) => (double)Math.Clamp(megabytes ?? 0, 0, 4096);
 
     public string? NameError => string.IsNullOrWhiteSpace(Name) ? _loc["presets.name_required"] : null;
-    public bool IsValid => NameError is null && SizeRangeError is null && DestinationError is null && CustomSizeError is null;
+
+    /// <summary>
+    /// The AI cut-out writes the picture at its own size in colour; resize or grayscale with it
+    /// would be silently ignored, so the combination cannot be saved.
+    /// </summary>
+    public string? RmbgOptionsError => RemoveBackgroundAi && (Grayscale || Resize.Value != ResizeMode.None)
+        ? _loc["error.rmbg_options_unsupported"]
+        : null;
+
+    public bool IsValid => NameError is null && SizeRangeError is null && DestinationError is null && CustomSizeError is null && RmbgOptionsError is null;
 
     /// <summary>
     /// The width × height boxes, while shown: a stretch needs both sides, a box that keeps the aspect at least one.

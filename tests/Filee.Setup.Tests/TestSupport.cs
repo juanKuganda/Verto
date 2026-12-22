@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Headless;
 using Filee.App;
+using Filee.Platform.Windows;
 using Filee.Setup.Installation;
 using Filee.Setup.Platform;
 
@@ -169,8 +170,8 @@ public sealed class SetupBench : IDisposable
         _temp.Write(@"app\cli\filee.cmd", "@\"%~dp0..\\filee-cli.exe\" %*");
         _temp.Write(@"app\filee-cli.exe", "cli");
         _temp.Write(@"app\engines\rhwp\rhwp.exe", "rhwp");
-        _temp.Write(@"app\FileeExplorerMenu.dll", "menu");
-        _temp.Write(@"app\FileeExplorerMenu.msix", "package");
+        _temp.Write(Path.Combine("app", ExplorerMenuPackage.DllFileName), "menu");
+        _temp.Write(Path.Combine("app", ExplorerMenuPackage.PackageFileName), "package");
         app?.Invoke(_temp, AppFolder);
     }
 

@@ -130,8 +130,10 @@ public class SliceLabelLayoutTests
     public void A_name_with_a_word_too_wide_for_a_full_donut_at_100_percent_doesnt_fit_whole()
     {
         var layout = Layout();
+        // A word far too wide for a full donut's slice in any font the app falls back to: without the embedded
+        // Noto Sans the fallback metrics are narrower and "Remove background" itself fits whole.
         Assert.All(Enumerable.Range(0, 12), i =>
-            Assert.Null(layout.FitText(SafeZone.Of(Shape(i, 12), 1), "Remove background", null, 13, 10.5, alongToo: true)));
+            Assert.Null(layout.FitText(SafeZone.Of(Shape(i, 12), 1), "Remove extraordinarily", null, 13, 10.5, alongToo: true)));
         Assert.NotNull(layout.FitText(SafeZone.Of(Shape(0, 6), 1), "Remove background", null, 13, 10.5, alongToo: true));
     }
 
@@ -736,7 +738,7 @@ public class SliceLabelLayoutTests
         // A folder name so long that "Copy to folder" fits under it nowhere: Icon & text keeps the slice's icon (the
         // name shortened beside it), and Auto shows the names, that one shortened, without it.
         var layout = Layout();
-        const string folder = "Holiday photos from the summer of 2026";
+        const string folder = "Holiday photos from the summer of 2026 with everyone we know";
         var both = layout.PlanRing(Told(LabelShow.IconAndText, folder), 1, 1, showCaptions: false);
         Assert.Contains(both[4].Kind, new[] { SliceLabelKind.IconAndText, SliceLabelKind.Icon });
         var auto = layout.PlanRing(Told(LabelShow.Auto, folder), 1, 1, showCaptions: false);

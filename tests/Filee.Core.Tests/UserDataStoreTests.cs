@@ -86,6 +86,62 @@ public partial class UserDataStoreTests
     }
 
     [Fact]
+    public void A_corrupt_settings_file_recovers_from_the_last_good_backup()
+    {
+        using var dir = new TempDir();
+        var path = Path.Combine(dir.Path, "settings.json");
+        var store = new UserDataStore(dir.Path);
+        store.Load();
+        store.Settings.Language = "id";
+        store.SaveSettings();
+        store.Settings.Language = "de";
+        store.SaveSettings(); // the "id" version is now the last good backup
+        Assert.True(File.Exists(path + ".bak"));
+        Assert.Contains("\"id\"", File.ReadAllText(path + ".bak"));
+
+        File.WriteAllText(path, "{corrupt");
+        var again = new UserDataStore(dir.Path);
+        again.Load();
+
+        Assert.Equal("id", again.Settings.Language); // recovered, not reset to defaults
+        Assert.True(File.Exists(path + ".broken"));
+        Assert.NotEmpty(Directory.GetFiles(dir.Path, "settings.json.broken-*-*"));
+    }
+
+    [Fact]
+    public void Broken_copies_are_timestamped_and_never_overwritten()
+    {
+        using var dir = new TempDir();
+        var path = Path.Combine(dir.Path, "settings.json");
+        File.WriteAllText(path, "{first broken");
+        new UserDataStore(dir.Path).Load();
+        var first = Directory.GetFiles(dir.Path, "settings.json.broken-*-*");
+        Assert.Single(first);
+        Assert.Equal("{first broken", File.ReadAllText(first[0]));
+
+        File.WriteAllText(path, "{second broken");
+        new UserDataStore(dir.Path).Load();
+
+        // The first broken copy survives the second failure; the plain .broken is the latest.
+        Assert.Equal("{first broken", File.ReadAllText(first[0]));
+        Assert.Equal("{second broken", File.ReadAllText(path + ".broken"));
+    }
+
+    [Fact]
+    public void Saving_leaves_no_temp_files_behind()
+    {
+        using var dir = new TempDir();
+        var store = new UserDataStore(dir.Path);
+        store.Load();
+        store.SaveSettings();
+        store.SaveSettings();
+        store.SaveLibrary();
+
+        Assert.Empty(Directory.GetFiles(dir.Path, "*.tmp"));
+        Assert.True(File.Exists(Path.Combine(dir.Path, "settings.json.bak")));
+    }
+
+    [Fact]
     public void Turned_off_fields_written_as_null_read_as_every_field_on()
     {
         using var dir = new TempDir();
@@ -1202,35 +1258,21 @@ public partial class UserDataStoreTests
     }
 
     [Fact]
-    public void Version_41_libraries_get_the_spreadsheet_print_studio_after_crop_and_on_the_back()
+    public void Version_41_libraries_do_not_gain_the_removed_sheet_studio()
     {
-        var presets = BuiltInData.CreatePresets();
-        presets.RemoveAll(p => p.Id == "tool-sheet-studio");
-        var profiles = BuiltInData.ProfilesSchema58();
-        profiles.Single(p => p.Id == "spreadsheets").BackPresetIds!.Remove("tool-sheet-studio");
-
-        Assert.True(SettingsMigrations.ApplyToLibrary(41, presets, profiles));
-
-        var studio = presets.Single(p => p.Id == "tool-sheet-studio");
-        Assert.Equal((PresetKind.Tool, "pdf"), (studio.Kind, studio.TargetFormat));
-        Assert.Equal(presets.FindIndex(p => p.Id == "tool-crop") + 1, presets.IndexOf(studio)); // as in a new library
-        Assert.Equal("tool-sheet-studio", profiles.Single(p => p.Id == "spreadsheets").BackPresetIds![0]);
-        Assert.False(SettingsMigrations.ApplyToLibrary(41, presets, profiles));
-    }
-
-    [Fact]
-    public void Version_41_libraries_keep_the_print_studio_off_the_back_when_the_front_has_it()
-    {
+        // Schema 42 used to add the spreadsheet print studio; Verto removed it (no spreadsheet
+        // renderer, schema 145), so the step is empty and the v145 prune takes its donut slice
+        // out of an old layout instead of the migration crashing on a missing built-in.
         var presets = BuiltInData.CreatePresets();
         var profiles = BuiltInData.ProfilesSchema58();
         var spreadsheets = profiles.Single(p => p.Id == "spreadsheets");
-        spreadsheets.BackPresetIds!.Remove("tool-sheet-studio");
-        spreadsheets.PresetIds.Add("tool-sheet-studio"); // the user put it on the front
+        Assert.Contains("tool-sheet-studio", spreadsheets.BackPresetIds!); // the old layout had it
 
         SettingsMigrations.ApplyToLibrary(41, presets, profiles);
 
-        Assert.DoesNotContain("tool-sheet-studio", spreadsheets.BackPresetIds);
-        Assert.Single(presets, p => p.Id == "tool-sheet-studio");
+        Assert.DoesNotContain(presets, p => p.Id == "tool-sheet-studio");
+        Assert.DoesNotContain("tool-sheet-studio", spreadsheets.PresetIds);
+        Assert.DoesNotContain("tool-sheet-studio", spreadsheets.BackPresetIds!);
     }
 
     [Fact]

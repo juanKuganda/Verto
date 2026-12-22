@@ -34,26 +34,33 @@ public class GroupEditorTests
     public void Presets_of_turned_off_fields_are_not_offered_but_members_stay()
     {
         TestServices.EnsureInitialized("en");
-        var settings = AppHost.Get<UserDataStore>().Settings;
+        var store = AppHost.Get<UserDataStore>();
+        var settings = store.Settings;
         var off = settings.TurnedOffFields;
-        settings.TurnedOffFields = ["font"];
+        // DDS and VTF belong to Games only; TGA also belongs to Image, which can't be turned off.
+        var dds = new Preset { Id = "test-game-dds", Name = "DDS", TargetFormat = "dds" };
+        var vtf = new Preset { Id = "test-game-vtf", Name = "VTF", TargetFormat = "vtf" };
+        store.Presets.AddRange([dds, vtf]);
+        settings.TurnedOffFields = ["game"];
         try
         {
-            var vm = Edit(new Preset { Name = "Fonts", Kind = PresetKind.Group, SubPresetIds = ["to-ttf"] });
-            Assert.Equal("to-ttf", Assert.Single(vm.Members).PresetId); // saved members aren't dropped (rule 7)
-            Assert.DoesNotContain(vm.Available, c => c.Value == "to-otf");
-            Assert.Contains(vm.Available, c => c.Value == "to-eot"); // also in Old formats, which is on
+            var vm = Edit(new Preset { Name = "Games", Kind = PresetKind.Group, SubPresetIds = [dds.Id] });
+            Assert.Equal(dds.Id, Assert.Single(vm.Members).PresetId); // saved members aren't dropped (rule 7)
+            Assert.DoesNotContain(vm.Available, c => c.Value == vtf.Id);
+            Assert.Contains(vm.Available, c => c.Value == "to-tga"); // also in Image, which is always on
             Assert.Contains(vm.Available, c => c.Value == "to-png");
 
             vm.RemoveCommand.Execute(vm.Members[0]);
-            Assert.DoesNotContain(vm.Available, c => c.Value == "to-ttf");
+            Assert.DoesNotContain(vm.Available, c => c.Value == dds.Id);
 
             settings.TurnedOffFields = [];
-            Assert.Contains(Edit(new Preset { Name = "Fonts", Kind = PresetKind.Group }).Available, c => c.Value == "to-otf");
+            Assert.Contains(Edit(new Preset { Name = "Games", Kind = PresetKind.Group }).Available, c => c.Value == vtf.Id);
         }
         finally
         {
             settings.TurnedOffFields = off;
+            store.Presets.Remove(dds);
+            store.Presets.Remove(vtf);
         }
     }
 

@@ -166,8 +166,9 @@ public class RmbgAiTests(EngineFixture fx, ITestOutputHelper output) : IClassFix
         Assert.NotEqual(JobState.Completed, job.State);
         Assert.Empty(job.Outputs);
         var file = Assert.Single(job.Files);
-        Assert.False(string.IsNullOrWhiteSpace(file.ErrorKey),
-            "job gagal harus membawa ErrorKey yang bisa ditampilkan ke pengguna");
+        // Bukan error.no_route generik: CLI dan watch folder menampilkan kunci ini, yang teksnya
+        // menyuruh mengunduh model dulu di Pengaturan → Engine.
+        Assert.Equal("error.rmbg_model_missing", file.ErrorKey);
         var hashAfter = SHA256.HashData(
             await File.ReadAllBytesAsync(source, TestContext.Current.CancellationToken));
         Assert.Equal(hashBefore, hashAfter);
@@ -321,6 +322,71 @@ public class RmbgAiTests(EngineFixture fx, ITestOutputHelper output) : IClassFix
             await File.ReadAllBytesAsync(first, TestContext.Current.CancellationToken));
         Assert.Equal(hashBefore, hashAfter);
         Assert.Equal(modifiedBefore, File.GetLastWriteTimeUtc(first));
+    }
+
+    // ------------------------------------------- hash sebelum sesi + cache katalog
+
+    [Fact]
+    public async Task Hash_verification_before_load_is_cached_by_size_and_mtime()
+    {
+        // VerifyBeforeLoad memakai pin model asli; VerifyHashCached adalah jalur yang sama dengan
+        // hash yang bisa diuji memakai file kecil. Yang dibuktikan: file yang cocok diterima,
+        // penggantian seukuran dengan mtime baru ditolak, dan file yang tidak ada ditolak.
+        var dir = fx.NewFolder();
+        var path = Path.Combine(dir, "model-kecil.bin");
+        var bytes = new byte[4096];
+        for (var i = 0; i < bytes.Length; i++)
+            bytes[i] = (byte)(i * 17 % 241);
+        await File.WriteAllBytesAsync(path, bytes, TestContext.Current.CancellationToken);
+        var expected = Convert.ToHexStringLower(SHA256.HashData(bytes));
+
+        Assert.True(RmbgModel.VerifyHashCached(path, expected));
+        Assert.True(RmbgModel.VerifyHashCached(path, expected), "panggilan kedua memakai cache");
+
+        bytes[0] ^= 0xFF;
+        await File.WriteAllBytesAsync(path, bytes, TestContext.Current.CancellationToken);
+        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(1));
+        Assert.False(RmbgModel.VerifyHashCached(path, expected),
+            "file seukuran yang diganti harus di-hash lagi dan ditolak");
+        Assert.False(RmbgModel.VerifyBeforeLoad(path),
+            "file kecil bukan model yang dipin, sesi tidak boleh dibangun darinya");
+        Assert.False(RmbgModel.VerifyHashCached(Path.Combine(dir, "tidak-ada.bin"), expected));
+    }
+
+    [Fact]
+    public void Refresh_makes_a_downloaded_model_visible_in_the_same_session()
+    {
+        // Katalog men-cache status engine: sesudah model selesai diunduh, WindowService memanggil
+        // Refresh. Tanpa itu konversi di sesi yang sama tetap merencanakan rute dari status basi
+        // "model hilang" dan gagal. Fake ini meniru converter RMBG yang statusnya berubah.
+        var converter = new FlipConverter();
+        var catalog = new ConverterCatalog([converter]);
+
+        Assert.False(catalog.StatusOf(converter).IsAvailable);
+        Assert.Null(catalog.CreatePlanner().Plan("jpg", "png", removeBackgroundAi: true));
+
+        converter.Available = true; // unduhan selesai
+        Assert.False(catalog.StatusOf(converter).IsAvailable, "status lama masih ter-cache sebelum Refresh");
+
+        catalog.Refresh();
+        Assert.True(catalog.StatusOf(converter).IsAvailable);
+        Assert.NotNull(catalog.CreatePlanner().Plan("jpg", "png", removeBackgroundAi: true));
+    }
+
+    private sealed class FlipConverter : IConverter
+    {
+        public bool Available { get; set; }
+        public string Id => RmbgModel.ConverterId;
+        public string DisplayName => "RMBG-1.4 (AI)";
+        public int MaxParallelism => 1;
+        public IReadOnlyList<ConversionEdge> Edges { get; } =
+            [new ConversionEdge("jpg", "png", Cost: 100, DirectOnly: true, RemoveBackgroundAi: true)];
+        public EngineStatus GetStatus() => Available
+            ? EngineStatus.Available()
+            : EngineStatus.Unavailable("engine.reason.rmbg_model_missing");
+        public Task<IReadOnlyList<string>> ConvertAsync(ConversionStep step, IProgress<double>? progress,
+            CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<string>>([]);
     }
 
     // ------------------------------------------------------------- helpers

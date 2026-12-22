@@ -34,8 +34,11 @@ lets the priority be changed; higher wins when two engines can do the same conve
 
 Notes:
 
-- **No optional engine downloads.** Unlike upstream Filee, Verto offers nothing to install from
-  Settings, Engines. Ghostscript, when present on the PC, only enables PDF/A output; nothing else
+- **No optional engine downloads from the app.** Unlike upstream Filee, Verto offers nothing to
+  install from Settings, Engines, and it never downloads an engine on its own. The one download path
+  that exists is user-commanded from the CLI: `verto engines install` and `verto engines download`
+  fetch an engine (such as rhwp) with the same SHA-256 checks, for example to repair a missing
+  bundled copy. Ghostscript, when present on the PC, only enables PDF/A output; nothing else
   depends on it.
 - **rhwp is the one bundled external engine.** It is fetched at build time by
   `build/fetch-engines.ps1 -Only rhwp`, pinned by URL and SHA-256 in

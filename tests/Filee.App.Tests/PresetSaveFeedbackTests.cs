@@ -104,21 +104,25 @@ public sealed class PresetSaveFeedbackTests
     public void Write_failure_is_readable_edits_can_be_retried_and_revert_keeps_the_saved_values()
     {
         using var f = new Fixture();
-        var blocked = Path.Combine(f.Folder, "presets.json.tmp");
-        Directory.CreateDirectory(blocked); // A deterministic access failure on Windows and Unix, even as root.
-        var before = File.ReadAllText(Path.Combine(f.Folder, "presets.json"));
+        var presetsPath = Path.Combine(f.Folder, "presets.json");
+        var before = File.ReadAllText(presetsPath);
+        // The library is written to a unique temp file and renamed over presets.json, so a folder
+        // where presets.json belongs is what makes the write fail, on Windows and Unix alike.
+        File.Delete(presetsPath);
+        Directory.CreateDirectory(presetsPath);
         f.ViewModel.Editor!.Name = "Retry this";
         f.ViewModel.SaveCommand.Execute(null);
         Assert.Equal(SaveResult.Failed, f.ViewModel.SaveResult);
         Assert.StartsWith("Could not save presets: ", f.ViewModel.SaveError);
-        Assert.Contains("presets.json.tmp", f.ViewModel.SaveError);
+        Assert.True(f.ViewModel.SaveError!.Length > "Could not save presets: ".Length);
         Assert.Equal("Retry this", f.ViewModel.Editor!.Name);
         Assert.Equal("Original", f.Store.FindPreset("feedback")!.Name);
-        Assert.Equal(before, File.ReadAllText(Path.Combine(f.Folder, "presets.json")));
+        Assert.True(Directory.Exists(presetsPath));
         f.ViewModel.RevertCommand.Execute(null);
         Assert.Equal("Original", f.ViewModel.Editor!.Name);
         Assert.Null(f.ViewModel.SaveError);
-        Directory.Delete(blocked);
+        Directory.Delete(presetsPath);
+        File.WriteAllText(presetsPath, before);
         f.ViewModel.Editor.Name = "Retry succeeded";
         f.ViewModel.SaveCommand.Execute(null);
         Assert.Equal(SaveResult.Succeeded, f.ViewModel.SaveResult);
@@ -200,7 +204,12 @@ public sealed class PresetSaveFeedbackTests
             var feedback = page.FindControl<SaveFeedback>("SavePresetFeedback")!;
             var bounds = button.Bounds;
             if (failure)
-                Directory.CreateDirectory(Path.Combine(f.Folder, "presets.json.tmp"));
+            {
+                // A folder where presets.json belongs: the atomic rename over it fails.
+                var presetsPath = Path.Combine(f.Folder, "presets.json");
+                File.Delete(presetsPath);
+                Directory.CreateDirectory(presetsPath);
+            }
             f.ViewModel.SaveCommand.Execute(null);
             RenderTests.Pump();
             Assert.True(feedback.IsShowingResult);

@@ -76,7 +76,8 @@ public class SetupWindowTests
     private static string InstallVersion =>
         SlideDeck.LoadAll("Filee.Setup").Select(d => d.Version).DefaultIfEmpty(new Version(1, 0, 0)).Max()!.ToString(3);
 
-    private static (SetupViewModel Model, SetupTexts Texts, FakeRunner Runner) Model(string language, bool update = false, bool uninstall = false)
+    private static (SetupViewModel Model, SetupTexts Texts, FakeRunner Runner) Model(string language, bool update = false, bool uninstall = false,
+        SlideDeck? deck = null)
     {
         var texts = new SetupTexts(language);
         App.ApplyLook(Application.Current!, texts);
@@ -86,12 +87,22 @@ public class SetupWindowTests
             : null;
         var choices = new InstallChoices(@"C:\Program Files\Filee", InstallScope.Machine, SetupTasks.Defaults, ["pandoc"], texts.Language);
         var engines = update || uninstall ? [] : Offers.Select(o => (o, o.Id == "ffmpeg")).ToList();
-        var model = new SetupViewModel(texts, runner, InstallVersion, choices, previous, engines, modernMenuSupported: true,
-            neededSpace: 420_000_000, uninstall: uninstall)
-        {
-            LogFile = @"C:\Users\me\AppData\Local\Temp\Filee-Setup-20261020-101500.log",
-            SettingsFolder = @"C:\Users\me\AppData\Roaming\Filee",
-        };
+        // A stand-in deck only when a test asks for one (Verto ships none); otherwise the model reads the
+        // resources itself, exactly as Setup does.
+        var model = deck is null
+            ? new SetupViewModel(texts, runner, InstallVersion, choices, previous, engines, modernMenuSupported: true,
+                neededSpace: 420_000_000, uninstall: uninstall)
+            {
+                LogFile = @"C:\Users\me\AppData\Local\Temp\Filee-Setup-20261020-101500.log",
+                SettingsFolder = @"C:\Users\me\AppData\Roaming\Filee",
+            }
+            : new SetupViewModel(texts, runner, InstallVersion, choices, previous, engines, modernMenuSupported: true,
+                neededSpace: 420_000_000, uninstall: uninstall)
+            {
+                Deck = deck,
+                LogFile = @"C:\Users\me\AppData\Local\Temp\Filee-Setup-20261020-101500.log",
+                SettingsFolder = @"C:\Users\me\AppData\Roaming\Filee",
+            };
         return (model, texts, runner);
     }
 
@@ -118,16 +129,13 @@ public class SetupWindowTests
         Assert.True(model.IsProgress);
         Assert.False(model.OptionsOpen);
         Assert.Equal(62, model.Percent);
+        // Verto ships no "What's new" deck (Filee's decks, media and texts were removed with the fork), so the
+        // progress card shows the logo and title instead of slides, in every language. If a Verto deck is ever
+        // added, this fails on purpose: restore the slide assertions here.
+        Assert.Null(model.Deck);
+        Assert.False(model.ShowShowcase);
         var slides = window.GetVisualDescendants().OfType<SlideShow>().Single();
-        Assert.True(slides.IsEffectivelyVisible);
-        // A busy runner can pass the six-second interval while pumping layout. Freeze the
-        // showcase and select the known slide before checking its language-specific media.
-        slides.AutoAdvance = null;
-        slides.GoTo(0);
-        Pump();
-        Assert.Equal(model.Deck!.Slides.Count, slides.Slides.Count);
-        Assert.Equal(model.Deck.Slides[0].MediaFor(language).Source, slides.Media.Source);
-        Assert.True(slides.Media.HasPicture);
+        Assert.False(slides.IsEffectivelyVisible);
         Check(window, $"setup-3-installing-{language}.png");
 
         runner.Result = new InstallResult(new LaunchRequest(@"C:\Program Files\Filee\Filee.exe", "--install-engines=pandoc"),
@@ -278,8 +286,16 @@ public class SetupWindowTests
     [AvaloniaFact]
     public void The_whats_new_slides_take_turns_while_installing()
     {
-        var (model, texts, runner) = Model("en");
-        Assert.Equal(SlideDeck.TryParseVersion(InstallVersion), model.Deck!.Version);
+        // Verto ships no deck of its own, so the rotation runs on a stand-in deck: the shipped logo as the
+        // picture and installer texts as the slide texts.
+        var picture = new Uri("avares://Filee.Setup/Assets/Icons/filee.png");
+        var deck = new SlideDeck(new Version(1, 0, 0),
+        [
+            new Slide("install", picture, "installer.progress.install", "installer.status.copying"),
+            new Slide("done", picture, "installer.done.title", "installer.done.launch"),
+        ]);
+        var (model, texts, runner) = Model("en", deck: deck);
+        Assert.Same(deck, model.Deck);
         var window = Show(model);
         runner.Hold = new TaskCompletionSource();
         _ = model.InstallAsync();

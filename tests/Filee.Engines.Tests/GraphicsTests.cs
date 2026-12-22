@@ -792,8 +792,6 @@ public class GraphicsTests(EngineFixture fx) : IClassFixture<EngineFixture>
     [InlineData("svg", "png", "vector")]
     [InlineData("svg", "pdf", "vector")]
     [InlineData("ai", "png", "vector,pdfium")]
-    [InlineData("eps", "png", "ghostscript")] // straight to PNG: keeps transparency (#39)
-    [InlineData("svg", "eps", "vector,ghostscript")]
     [InlineData("raw", "jpg", "magick")]
     [InlineData("xcf", "psd", "magick")]
     [InlineData("png", "icns", "icns")]
@@ -806,6 +804,16 @@ public class GraphicsTests(EngineFixture fx) : IClassFixture<EngineFixture>
 
         Assert.NotNull(route);
         Assert.Equal(engines, string.Join(',', route.Steps.Select(s => s.Converter.Id)));
+    }
+
+    [Fact]
+    public void Eps_routes_need_ghostscript_which_verto_does_not_offer()
+    {
+        // Ghostscript is not registered in Verto (EngineRegistry), so EPS has no route at all,
+        // not even naming the removed engine. The conversion tests above skip without it.
+        var planner = fx.Catalog.CreatePlanner(["ghostscript"]);
+        Assert.Null(planner.Plan("eps", "png"));
+        Assert.Null(planner.Plan("svg", "eps"));
     }
 
     [Fact]

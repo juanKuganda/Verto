@@ -434,6 +434,11 @@ public sealed partial class RadialViewModel(UserDataStore store, ILocalizer loc,
         DonutItem ItemOf(Preset p, bool caption = true)
         {
             var reason = _checked ? availability.Check(p, formats) : null;
+            // "Remove background with AI" without its model: availability says what is missing, but
+            // the slice stays clickable, because clicking it is what opens the download consent
+            // window (RadialController). Greying it out would make the model unreachable.
+            if (p.Image.RemoveBackgroundAi && reason == loc["error.rmbg_model_missing"])
+                reason = null;
             return new DonutItem
             {
                 Id = p.Id,

@@ -1,4 +1,4 @@
-// The preset editor's target list offers only formats Filee can write: read-only FON (#177) is a source, never a target.
+// The preset editor's target list offers only in-scope formats Filee can write: read-only HEIC/KRA are sources, never targets, and out-of-scope font/archive/audio formats are not offered at all.
 
 using Avalonia.Controls;
 using Avalonia.Headless;
@@ -17,11 +17,11 @@ namespace Filee.App.Tests;
 public class PresetEditorTargetTests
 {
     [AvaloniaFact]
-    public void Preset_editor_target_box_excludes_fon_and_shows_ttf()
+    public void Preset_editor_target_box_excludes_read_only_and_out_of_scope_formats_and_shows_png()
     {
         TestServices.EnsureInitialized("en");
         var store = AppHost.Get<UserDataStore>();
-        var editor = new PresetEditorViewModel(store.FindPreset("to-ttf")!, AppHost.Get<ILocalizer>());
+        var editor = new PresetEditorViewModel(store.FindPreset("to-png")!, AppHost.Get<ILocalizer>());
         var window = new PresetEditorWindow { DataContext = editor, Height = 900 };
         window.Show();
         for (var i = 0; i < 20; i++)
@@ -34,9 +34,14 @@ public class PresetEditorTargetTests
             var box = window.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "TargetBox");
             var targets = box.Items.OfType<Choice<string>>().Select(c => c.Value).ToList();
             Assert.NotEmpty(targets);
-            Assert.DoesNotContain("fon", targets);
-            Assert.Single(targets, t => t == "ttf");
-            Assert.Equal("ttf", ((Choice<string>)box.SelectedItem!).Value);
+            Assert.DoesNotContain("heic", targets); // read-only source
+            Assert.DoesNotContain("kra", targets); // read-only source
+            Assert.DoesNotContain("fon", targets); // fonts are out of scope
+            Assert.DoesNotContain("ttf", targets);
+            Assert.DoesNotContain("zip", targets); // archives are out of scope
+            Assert.DoesNotContain("mp3", targets); // audio is out of scope
+            Assert.Single(targets, t => t == "png");
+            Assert.Equal("png", ((Choice<string>)box.SelectedItem!).Value);
         }
         finally
         {

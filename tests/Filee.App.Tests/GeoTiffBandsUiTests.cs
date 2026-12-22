@@ -1,6 +1,8 @@
-// UI integration for GeoTIFF band split and stack presets (#155): Map palette tab, PresetAvailability filtering
+// UI integration for GeoTIFF band split and stack (#155): Map palette tab, PresetAvailability filtering
 // (tiff only + IRasterBandStacker presence), PresetEditorViewModel hiding inapplicable image controls,
 // RadialViewModel Rule 4, and the multi-drop MergeOrderWindow flow for Stack bands.
+// The geo-split-bands / geo-stack-bands built-in presets were cut with the out-of-scope audit, so these use
+// custom presets carrying the same RasterBands setting a saved preset from an older version would have.
 
 using System.Buffers.Binary;
 using Avalonia;
@@ -41,12 +43,20 @@ public class GeoTiffBandsUiTests
         RenderTests.Pump();
     }
 
+    private static Preset BandPreset(string id, RasterBands mode)
+    {
+        var preset = new Preset { Id = id, Name = id, TargetFormat = "tiff" };
+        preset.Image.RasterBands = mode;
+        return preset;
+    }
+
     [Fact]
     public void Band_presets_go_to_the_map_tab_and_plain_tiff_stays_on_image()
     {
         var presets = BuiltInData.CreatePresets();
-        var split = presets.Single(p => p.Id == "geo-split-bands");
-        var stack = presets.Single(p => p.Id == "geo-stack-bands");
+        Assert.DoesNotContain(presets, p => p.Id is "geo-split-bands" or "geo-stack-bands");
+        var split = BandPreset("geo-split-bands", RasterBands.Split);
+        var stack = BandPreset("geo-stack-bands", RasterBands.Stack);
         var plainTiff = presets.Single(p => p.Id == "to-tiff");
 
         Assert.Equal(PaletteTab.Map, ToolbarPageViewModel.TabOf(split));
@@ -60,9 +70,8 @@ public class GeoTiffBandsUiTests
         TestServices.EnsureInitialized("en");
         var availability = AppHost.Get<PresetAvailability>();
         var loc = AppHost.Get<ILocalizer>();
-        var presets = BuiltInData.CreatePresets();
-        var split = presets.Single(p => p.Id == "geo-split-bands");
-        var stack = presets.Single(p => p.Id == "geo-stack-bands");
+        var split = BandPreset("geo-split-bands", RasterBands.Split);
+        var stack = BandPreset("geo-stack-bands", RasterBands.Stack);
 
         var tiff = FormatRegistry.Get("tiff");
         var png = FormatRegistry.Get("png");
@@ -91,9 +100,9 @@ public class GeoTiffBandsUiTests
         var loc = AppHost.Get<ILocalizer>();
         var noneOff = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var id in new[] { "geo-split-bands", "geo-stack-bands" })
+        foreach (var mode in new[] { RasterBands.Split, RasterBands.Stack })
         {
-            var preset = BuiltInData.CreatePresets().Single(p => p.Id == id).Clone();
+            var preset = BandPreset(mode == RasterBands.Split ? "geo-split-bands" : "geo-stack-bands", mode);
             var expectedMode = preset.Image.RasterBands;
             var vm = new PresetEditorViewModel(preset, loc, noneOff);
 
@@ -134,9 +143,9 @@ public class GeoTiffBandsUiTests
         var loc = AppHost.Get<ILocalizer>();
         var noneOff = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var id in new[] { "geo-split-bands", "geo-stack-bands" })
+        foreach (var mode in new[] { RasterBands.Split, RasterBands.Stack })
         {
-            var preset = BuiltInData.CreatePresets().Single(p => p.Id == id).Clone();
+            var preset = BandPreset(mode == RasterBands.Split ? "geo-split-bands" : "geo-stack-bands", mode);
             var vm = new PresetEditorViewModel(preset, loc, noneOff);
             Assert.False(vm.ShowImage);
             Assert.True(vm.ShowRasterBandsTiff);
@@ -191,8 +200,8 @@ public class GeoTiffBandsUiTests
         var profile = store.Profiles.Single(p => p.Id == "images");
         var previousFront = profile.PresetIds;
         var previousOff = store.Settings.TurnedOffFields.ToList();
-        var preset = store.FindPreset("geo-stack-bands")!;
-        var previousOutput = preset.Output;
+        var preset = BandPreset("geo-stack-bands", RasterBands.Stack);
+        store.Presets.Add(preset);
         var conversions = AppHost.Get<ConversionService>();
         var before = conversions.Jobs.Select(j => j.Job.Id).ToHashSet();
         var radial = AppHost.Get<RadialController>();
@@ -272,7 +281,7 @@ public class GeoTiffBandsUiTests
             radial.Close(animate: false);
             profile.PresetIds = previousFront;
             store.Settings.TurnedOffFields = previousOff;
-            preset.Output = previousOutput;
+            store.Presets.Remove(preset);
             Directory.Delete(folder, true);
         }
     }

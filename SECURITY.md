@@ -21,12 +21,17 @@ fix it for everyone.
 
 In scope:
 
-- Verto itself: the app, the `verto` command line, the per-user installer, the Explorer menu, watch folders.
+- Verto itself: the app, the command line (`%LocalAppData%\Programs\Verto\cli\verto.cmd`, a shim to
+  `verto-cli.exe`; the installer does not change PATH, so `verto` alone only works if you added that
+  folder to your own PATH), the per-user installer, the Explorer menu, watch folders.
 - Files that make Verto do more than convert them, such as writing outside the output folder, running code,
   or reading files they shouldn't.
-- How Verto downloads and checks the one engine it fetches at build time (rhwp, pinned by URL and SHA-256 in
-  [`engines.json`](src/Filee.Engines/Infrastructure/engines.json)) and the optional RMBG-1.4 background-removal
-  model, which is downloaded once, only with explicit consent, and then used offline.
+- How Verto downloads and checks what it fetches: at build time the rhwp engine (pinned by URL and
+  SHA-256 in [`engines.json`](src/Filee.Engines/Infrastructure/engines.json)), the Noto fonts
+  (`build/fetch-fonts.ps1`), and the pinned Zig toolchain for the Windows 11 menu; at runtime only
+  what the user commands, namely the optional RMBG-1.4 background-removal model (downloaded once,
+  only with explicit consent, then used offline) and an engine explicitly requested with
+  `verto engines install` or `verto engines download`.
 
 Out of scope:
 

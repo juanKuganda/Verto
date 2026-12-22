@@ -41,10 +41,10 @@ public class ToolbarLabelSettingsTests
             Assert.Equal((1.25).ToString("P0", System.Globalization.CultureInfo.CurrentCulture), vm.LabelScaleText);
 
             // Another donut has its own; coming back shows this one's again.
-            vm.SelectedProfile = vm.Profiles.Single(p => p.Profile.Id == "video");
+            vm.SelectedProfile = vm.Profiles.Single(p => p.Profile.Id == "pdf");
             Assert.Equal(100, vm.LabelScale);
             Assert.Equal(LabelShow.Auto, vm.SliceLabels.Value);
-            Assert.Equal(1, store.Profiles.Single(p => p.Id == "video").LabelScale);
+            Assert.Equal(1, store.Profiles.Single(p => p.Id == "pdf").LabelScale);
             vm.SelectedProfile = vm.Profiles.Single(p => p.Profile.Id == "images");
             Assert.Equal(125, vm.LabelScale);
             Assert.Equal(LabelShow.IconOnly, vm.SliceLabels.Value);

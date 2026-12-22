@@ -59,10 +59,12 @@ public sealed class PortableEngineTests : IDisposable
         Assert.Equal(Names(EngineDownloads.Packages), Names(EngineDownloads.PackagesFor(RuntimeInformation.ProcessArchitecture)));
     }
 
+    // Verto's external programs are rhwp, Ghostscript and 7-Zip (EngineEnvironment.OwnCopyPrograms);
+    // LibreOffice, Calibre and Pandoc went with the Fase 1 scope cut.
     [Theory]
-    [InlineData("libreoffice", "LibreOffice.app/Contents/MacOS", "soffice")]
-    [InlineData("calibre", "calibre.app/Contents/MacOS", "ebook-convert")]
-    [InlineData("pandoc", "bin", "pandoc")]
+    [InlineData("rhwp", "Contents/MacOS", "rhwp")]
+    [InlineData("rhwp", "bin", "rhwp")]
+    [InlineData("7zip", "bin", "7zz")]
     [InlineData("ghostscript", "bin", "gs")]
     public void Unix_programs_are_found_inside_archives_and_Mac_application_bundles(string id, string relative, string program)
     {
@@ -121,13 +123,13 @@ public sealed class PortableEngineTests : IDisposable
     {
         if (OperatingSystem.IsWindows())
             return;
-        var program = Path.Combine(_root, "pandoc");
+        var program = Path.Combine(_root, "rhwp");
         var readme = Path.Combine(_root, "README");
         File.WriteAllText(program, "binary");
         File.WriteAllText(readme, "data");
         File.SetUnixFileMode(program, UnixFileMode.UserRead | UnixFileMode.UserWrite);
         var dataMode = File.GetUnixFileMode(readme);
-        EngineInstaller.EnsureExecutablePrograms("pandoc", _root);
+        EngineInstaller.EnsureExecutablePrograms("rhwp", _root);
         Assert.True(File.GetUnixFileMode(program).HasFlag(UnixFileMode.UserExecute));
         Assert.Equal(dataMode, File.GetUnixFileMode(readme));
     }

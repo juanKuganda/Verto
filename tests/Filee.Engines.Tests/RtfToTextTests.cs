@@ -1,5 +1,6 @@
 // RTF → TXT through LibreOffice (#1204): code copied from an IDE (a colour run per token and an italic run here and
-// there) keeps its text, its indentation and its blank lines. The route itself is in LibreOfficeRouteTests.
+// there) keeps its text, its indentation and its blank lines. Verto registers no LibreOffice (and no Pandoc, the
+// other RTF reader), so RTF has no route here and this test skips; it stays for the upstream behaviour.
 
 using Filee.Core.Conversion;
 using Filee.Core.Presets;
@@ -37,7 +38,7 @@ public class RtfToTextTests(EngineFixture fx) : IClassFixture<EngineFixture>
     [Fact]
     public async Task Code_copied_from_an_IDE_keeps_its_text()
     {
-        Assert.SkipUnless(fx.Catalog.StatusOf(fx.Converters.Single(c => c.Id == "libreoffice")).IsAvailable, "needs LibreOffice");
+        Assert.SkipUnless(fx.Converters.Any(c => c.Id == "libreoffice" && fx.Catalog.StatusOf(c).IsAvailable), "needs LibreOffice, which Verto does not register");
         var rtf = Path.Combine(fx.NewFolder(), "FileTask.rtf");
         await File.WriteAllTextAsync(rtf, IdeCode, TestContext.Current.CancellationToken);
 

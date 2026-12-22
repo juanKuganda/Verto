@@ -375,11 +375,11 @@
             <Border Classes="divider" />
 
             <Button Classes="tool round" Command="{Binding UndoCommand}" IsEnabled="{Binding CanUndo}"
-                    ToolTip.Tip="{DynamicResource clip.undo}" AutomationProperties.Name="{DynamicResource clip.undo}">
+                    ToolTip.Tip="{DynamicResource annotate.undo}" AutomationProperties.Name="{DynamicResource annotate.undo}">
               <PathIcon Width="14" Height="14" Data="{StaticResource Icon.Undo}" Foreground="{DynamicResource TextSecondaryBrush}" />
             </Button>
             <Button Classes="tool round" Command="{Binding RedoCommand}" IsEnabled="{Binding CanRedo}"
-                    ToolTip.Tip="{DynamicResource clip.redo}" AutomationProperties.Name="{DynamicResource clip.redo}">
+                    ToolTip.Tip="{DynamicResource annotate.redo}" AutomationProperties.Name="{DynamicResource annotate.redo}">
               <PathIcon Width="14" Height="14" Data="{StaticResource Hide.Redo}" Foreground="{DynamicResource TextSecondaryBrush}" />
             </Button>
             <Button x:Name="RemoveButton" Classes="tool round" Command="{Binding RemoveSelectedCommand}" IsEnabled="{Binding HasSelection}"

@@ -211,7 +211,7 @@ public class AskCompressionTests
         vm.Quality = 50;
         await Task.Delay(20, Ct);
         Dispatcher.UIThread.RunJobs();
-        Assert.Equal("Filee can't estimate the size of these files.", vm.EstimateText);
+        Assert.Equal("Verto can't estimate the size of these files.", vm.EstimateText);
     }
 
     /// <summary>Only the newest estimate is shown: one that ends after a later change is dropped.</summary>

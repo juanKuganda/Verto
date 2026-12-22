@@ -30,9 +30,17 @@ public static class AppHost
         var dataDir = dataDirectory ?? UserDataStore.DefaultDirectory;
         var services = new ServiceCollection();
 
-        services.AddLogging(b => b
-            .AddProvider(new FileLoggerProvider(Path.Combine(dataDir, "logs")))
-            .SetMinimumLevel(LogLevel.Information));
+        // Same guard as StartupDiagnostics.CreateEarlyLogger: a log folder that can't be created must
+        // never stop Verto from starting, so a failed provider simply leaves logging without a file sink.
+        FileLoggerProvider? fileLogger = null;
+        try { fileLogger = new FileLoggerProvider(Path.Combine(dataDir, "logs")); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { }
+        services.AddLogging(b =>
+        {
+            if (fileLogger is not null)
+                b.AddProvider(fileLogger);
+            b.SetMinimumLevel(LogLevel.Information);
+        });
 
         services.AddSingleton(sp => preloadedStore ?? new UserDataStore(dataDir, sp.GetRequiredService<ILogger<UserDataStore>>()));
         services.AddSingleton<IPlatformServices>(_ =>

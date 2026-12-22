@@ -42,7 +42,10 @@ public partial class UserDataStoreTests
 
     // The expected library is built from ProfilesSchema58() and CreatePresets() plus the change of the case, the
     // Verto prune and, on loading only, the schema 144 AI cut-out slice (see Pruned), never by Load, Import or
-    // the migrations. An import runs no migration, so a bundle keeps its faces as written, pruned only.
+    // the migrations. An import runs no migration, so a bundle keeps its faces as written, pruned only. An
+    // import also never redefines a built-in preset: the bundle's built-ins arrive as "-imported" copies
+    // beside the receiving library's own, sanitized, with the bundle's references pointed at the copies
+    // (see ImportedKept).
     private static void AssertKeptAsBefore(string scenario, bool import)
     {
         using var dir = new TempDir();
@@ -77,10 +80,48 @@ public partial class UserDataStoreTests
             "UserWithoutBack" => Pruned(UserWithoutBackKept(), migrated: !import),
             _ => Pruned(Schema58Library(), migrated: !import),
         };
+        if (import)
+        {
+            // Only a back face the bundle itself carries follows the remap to the "-imported" copies;
+            // a default back face restored for a donut that had none points at the built-ins, as the
+            // import leaves it (see ImportLibrary).
+            var explicitBackFaces = input.Profiles
+                .Where(profile => profile.BackPresetIds is not null)
+                .Select(profile => profile.Id)
+                .ToHashSet();
+            expected = ImportedKept(expected, explicitBackFaces);
+        }
         Assert.Equal(JsonSerializer.Serialize(expected.Profiles, FileeJsonContext.Default.ListToolbarProfile),
             JsonSerializer.Serialize(store.Profiles, FileeJsonContext.Default.ListToolbarProfile));
         Assert.Equal(JsonSerializer.Serialize(expected.Presets, FileeJsonContext.Default.ListPreset),
             JsonSerializer.Serialize(store.Presets, FileeJsonContext.Default.ListPreset));
+    }
+
+    // A pruned bundle as an import leaves it in the receiving library (Schema58Library's presets): those
+    // presets stay as they are, the bundle's arrive after them as sanitized copies under "-imported" ids
+    // (every preset in these bundles is a built-in), and the bundle's donut slots and group slices point
+    // at the copies. A back face the bundle carried points at the copies too; a default back face
+    // restored for a donut that had none keeps pointing at the built-ins themselves. Of the sanitized
+    // fields only save-browser's BrowserSaveFolder is set in a fixture.
+    private static PresetBundle ImportedKept(PresetBundle bundle, HashSet<string> explicitBackFaces)
+    {
+        var bundleIds = bundle.Presets.Select(p => p.Id).ToHashSet();
+        string Map(string id) => bundleIds.Contains(id) ? id + "-imported" : id;
+        foreach (var profile in bundle.Profiles)
+        {
+            profile.PresetIds = profile.PresetIds.Select(Map).ToList();
+            profile.BackPresetIds = explicitBackFaces.Contains(profile.Id)
+                ? (profile.BackPresetIds ?? []).Select(Map).ToList()
+                : profile.BackPresetIds ?? [];
+        }
+        foreach (var preset in bundle.Presets)
+        {
+            preset.Id = Map(preset.Id);
+            preset.SubPresetIds = preset.SubPresetIds.Select(Map).ToList();
+            preset.Output.BrowserSaveFolder = false;
+        }
+        bundle.Presets = [.. BuiltInData.CreatePresets(), .. bundle.Presets];
+        return bundle;
     }
 
     private static PresetBundle Schema58Library() =>

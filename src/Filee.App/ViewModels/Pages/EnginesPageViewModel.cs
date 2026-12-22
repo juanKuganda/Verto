@@ -105,6 +105,31 @@ public sealed partial class EnginesPageViewModel : ObservableObject, IDisposable
     /// <summary>Re-reads whether the AI model is here, after its download window closed.</summary>
     public void RefreshRmbgModelStatus() => RmbgModelReady = RmbgModel.IsDownloaded;
 
+    /// <summary>
+    /// Deletes the downloaded AI model to reclaim its 176 MB (the view asks first). False when the
+    /// file could not be removed, e.g. a conversion is using it. The catalog is refreshed either
+    /// way after a removal, so the preset offers the download again in this session.
+    /// </summary>
+    public bool DeleteRmbgModel()
+    {
+        try
+        {
+            if (!RmbgModel.Delete())
+            {
+                RefreshRmbgModelStatus();
+                return false;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            RefreshRmbgModelStatus();
+            return false;
+        }
+        _catalog.Refresh();
+        RefreshRmbgModelStatus();
+        return true;
+    }
+
     public ObservableCollection<EngineItemViewModel> Engines { get; } = [];
 
     // Any number of rows can be clicked; the service queues them and installs one at a time (#819).

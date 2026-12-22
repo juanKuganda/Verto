@@ -205,7 +205,10 @@ public class BackgroundToolTests
         File.WriteAllText(bundle, text.Replace("\"kind\": \"Picture\"", share + "\"kind\": \"Picture\"", StringComparison.Ordinal));
         Assert.Equal(2, File.ReadAllText(bundle).Split("server").Length - 1);
         store.Import(bundle);
-        Assert.Null(store.FindPreset(BuiltInData.BackgroundId)!.Image.BackdropLook!.Picture);
+        // The bundle's copy of the built-in tool arrives sanitised under a new id; the built-in here is
+        // never redefined by a bundle, so this PC's own picture stays where the user put it.
+        Assert.Null(store.FindPreset(BuiltInData.BackgroundId + "-imported")!.Image.BackdropLook!.Picture);
+        Assert.Equal("/Users/me/Private/holiday.jpg", store.FindPreset(BuiltInData.BackgroundId)!.Image.BackdropLook!.Picture);
         Assert.Null(store.FindPreset("my-background")!.Image.Backdrop!.Picture);
     }
 

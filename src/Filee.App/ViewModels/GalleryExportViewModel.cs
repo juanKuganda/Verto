@@ -1,7 +1,6 @@
-// "Export for the gallery" (#1530): the presets one ticks, and one donut if one likes, saved as a preset.json for a
-// submission to the preset gallery. The file is checked as the gallery's CI checks it each time the choice changes, so
-// what can't be shared and what will be shown as a warning are listed before it is saved. Juanvert has no gallery
-// to submit to (the upstream submission form is gone with it), so the export is local only: save the preset.json.
+// "Export preset.json": the presets one ticks, and one donut if one likes, saved as a preset.json to share with
+// someone else. The file is checked each time the choice changes, so what can't be shared and what deserves a
+// warning are listed before it is saved. Verto has no gallery to submit to, so the export is local only.
 
 using System.Collections.ObjectModel;
 using System.ComponentModel;
@@ -60,10 +59,10 @@ public sealed partial class GalleryExportViewModel : ObservableObject
 
     partial void OnDonutChanged(Choice<ToolbarProfile?> value) => Recheck();
 
-    /// <summary>What keeps the file from being shared, as the gallery's check says it (English, with where).</summary>
+    /// <summary>What keeps the file from being shared, as the check says it (English, with where).</summary>
     public ObservableCollection<string> Problems { get; } = [];
 
-    /// <summary>What the gallery will warn about, in the user's words.</summary>
+    /// <summary>Warnings to check before sharing, in the user's words.</summary>
     public ObservableCollection<PresetGalleryWarning> Warnings { get; } = [];
 
     [ObservableProperty] private bool _hasProblems;

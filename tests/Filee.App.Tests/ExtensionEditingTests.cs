@@ -24,8 +24,6 @@ public class ExtensionInputTests
     [InlineData(" .JPG ", "jpg")]
     [InlineData("*.png", "png")]
     [InlineData("**..webp", "webp")]
-    [InlineData("*.TAR.GZ", "tar.gz")]
-    [InlineData("tar.xz", "tar.xz")]
     [InlineData("dvr-ms", "dvr-ms")]
     [InlineData("xyz", "xyz")]
     [InlineData("jpg.", "jpg")]
@@ -42,6 +40,8 @@ public class ExtensionInputTests
     [InlineData("a..b")]
     [InlineData("txt~")] // only known extensions take other characters
     [InlineData("photo.jpg")] // two-part extensions only when Filee knows them
+    [InlineData("*.TAR.GZ")] // archives are out of scope: no longer a known two-part extension
+    [InlineData("tar.xz")]
     [InlineData("averyveryverylongextension")]
     public void Rejects_what_cannot_be_an_extension(string input) => Assert.Null(ExtensionInput.Normalize(input));
 
@@ -58,7 +58,7 @@ public class ExtensionInputTests
 
     [Fact]
     public void An_exact_match_comes_first() =>
-        Assert.Equal("tar", ExtensionInput.Suggest(".tar", [], _ => null, new KeyLocalizer())[0].Value);
+        Assert.Equal("png", ExtensionInput.Suggest(".png", [], _ => null, new KeyLocalizer())[0].Value);
 
     [Fact]
     public void Suggestions_leave_out_existing_extensions_and_name_the_owner()
@@ -194,8 +194,10 @@ public class ExtensionTagsViewModelTests
         var vm = Create();
         vm.Text = "web";
 
-        Assert.DoesNotContain(vm.Suggestions, s => s.Value == "webp");
-        Assert.Contains(vm.Suggestions, s => s.Value == "webm");
+        Assert.DoesNotContain(vm.Suggestions, s => s.Value == "webp"); // already there
+        Assert.DoesNotContain(vm.Suggestions, s => s.Value == "webm"); // video is out of scope
+        vm.Text = "jpe";
+        Assert.Contains(vm.Suggestions, s => s.Value == "jpeg");
         vm.Text = "jp";
         Assert.Equal("toolbar.ext_in_profile|Images", vm.Suggestions.Single(s => s.Value == "jpg").Note);
     }

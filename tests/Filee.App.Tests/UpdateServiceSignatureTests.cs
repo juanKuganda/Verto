@@ -125,7 +125,7 @@ public class UpdateServiceSignatureTests
         var archive = RandomNumberGenerator.GetBytes(1_000);
         var name = "Filee-9.9.9-linux-x64.tar.gz";
         var network = new SignedRelease(archive, Sums(archive, name), signature: null);
-        var updates = new UpdateService(NullLogger<UpdateService>.Instance, network)
+        var updates = new UpdateService(NullLogger<UpdateService>.Instance, network, updatesEnabled: true)
         {
             InstallsItself = true,
             TargetPlatform = "linux-x64",
@@ -250,7 +250,7 @@ public class UpdateServiceSignatureTests
     public void Builds_from_source_carry_no_key_and_no_expected_publisher()
     {
         // The tests run on a build without -p:FileeRelease=true, like `dotnet run`: today's checks.
-        var updates = new UpdateService(NullLogger<UpdateService>.Instance, new SignedRelease([], [], null));
+        var updates = new UpdateService(NullLogger<UpdateService>.Instance, new SignedRelease([], [], null), updatesEnabled: true);
 
         Assert.Null(updates.UpdatePublicKey);
         Assert.Null(updates.ExpectedPublisher);
@@ -268,7 +268,7 @@ public class UpdateServiceSignatureTests
 
     private static UpdateService Updates(SignedRelease network, string? publicKey, long size, string name = Setup)
     {
-        var updates = new UpdateService(NullLogger<UpdateService>.Instance, network) { UpdatePublicKey = publicKey };
+        var updates = new UpdateService(NullLogger<UpdateService>.Instance, network, updatesEnabled: true) { UpdatePublicKey = publicKey };
         updates.UseRelease(new UpdateService.ReleaseFile(name, Base + name, size),
             new UpdateService.ReleaseFile("Filee-9.9.9-SHA256SUMS.txt", Base + "Filee-9.9.9-SHA256SUMS.txt", 100));
         return updates;

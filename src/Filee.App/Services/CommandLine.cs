@@ -6,6 +6,7 @@
 //                                      version updated from, which decides what is new
 //   Verto.exe  --settings               open the main window
 //   Verto.exe  --convert a b ...        open the donut for these files (Explorer context menu / Send To)
+//   Verto.exe  a b ...                  same: plain file/folder arguments ("Open with", dragging onto the exe)
 //   Verto.exe  --convert-list <file>    same, with one path per line in a UTF-8 file (Windows 11 Explorer menu, for
 //                                      selections too long for a command line); the app deletes the file afterwards
 //   Verto.exe  --update-swap <pid> <targetDir> <logFile> <markerFile> <stagingDir>
@@ -65,7 +66,6 @@ public sealed record CommandLine(
         var settings = false;
         var files = new List<string>();
         string? listFile = null;
-        var collecting = false;
         var expectList = false;
         var quit = false;
         var cleanup = false;
@@ -119,18 +119,18 @@ public sealed record CommandLine(
                     settings = true;
                     break;
                 case "--convert":
-                    collecting = true;
                     break;
                 case "--clean":
-                    collecting = true;
                     clean = true;
                     break;
                 case "--convert-list":
                     expectList = true;
                     break;
                 default:
-                    // Ignore anything unknown that isn't a file (e.g. options of a newer version).
-                    if (collecting && !arg.StartsWith("--", StringComparison.Ordinal) && Exists(arg))
+                    // A plain existing file or folder is a conversion request, with or without --convert
+                    // ("Open with" and dragging files onto the exe pass paths only). Ignore anything else
+                    // unknown (e.g. options of a newer version).
+                    if (!arg.StartsWith("--", StringComparison.Ordinal) && Exists(arg))
                         files.Add(Path.GetFullPath(arg));
                     break;
             }

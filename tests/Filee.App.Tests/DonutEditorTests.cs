@@ -529,29 +529,36 @@ public class DonutEditorTests
         TestServices.EnsureInitialized("en");
         var store = AppHost.Get<UserDataStore>();
         var before = store.Settings.TurnedOffFields.ToList();
+        var profile = store.Profiles.Single(p => p.Id == "images");
+        var front = profile.PresetIds.ToList();
+        // No default slice targets a switchable field any more, so put a Design one (PSD) on the donut.
+        var psd = new Preset { Id = "test-editor-psd", Name = "PSD", TargetFormat = "psd" };
+        store.Presets.Add(psd);
+        profile.PresetIds = [.. front, psd.Id];
         store.Settings.TurnedOffFields = FormatFields.All.Where(f => f.CanTurnOff).Select(f => f.Id).ToList();
-        // The donut's own field stays (FORMAT-RULES rule 4); the others' formats leave its slices, as when it opens.
-        HashSet<string> OffFor(ToolbarProfile p) => store.Settings.TurnedOffFields
-            .Except(FormatFields.Of(FormatRegistry.FindByExtension(p.Extensions[0])!).Select(f => f.Id), StringComparer.OrdinalIgnoreCase)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        bool Shown(ToolbarProfile p, string id) => store.FindPreset(id) is { } preset
-            && (preset.IsGroup || FormatFields.IsShown(preset.TargetFormat, OffFor(p)));
-        var profile = store.Profiles.First(p => !p.IsFallback && p.Extensions.Count > 0
-            && FormatRegistry.FindByExtension(p.Extensions[0]) is not null && p.PresetIds.Any(id => !Shown(p, id)));
         var (window, page, vm) = Open();
         try
         {
             vm.SelectedProfile = vm.Profiles.Single(p => p.Profile == profile);
             vm.AdjustLookCommand.Execute(null);
             RenderTests.Pump();
-            var expected = profile.PresetIds.Where(id => Shown(profile, id)).ToList();
-            Assert.Equal(expected, page.Preview!.DonutControl.Items!.Select(i => i.Id).Where(expected.Contains));
-            Assert.DoesNotContain(page.Preview.DonutControl.Items!, i => !Shown(profile, i.Id));
-            Assert.True(page.Preview.DonutControl.Items!.Count < profile.PresetIds.Count, profile.Id);
+            var shown = page.Preview!.DonutControl.Items!.Select(i => i.Id).ToList();
+            var off = store.Settings.TurnedOffFields
+                .Except(RadialViewModel.PreviewFormats(profile).SelectMany(FormatFields.Of).Select(x => x.Id),
+                    StringComparer.OrdinalIgnoreCase)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var expected = profile.PresetIds
+                .Where(id => store.FindPreset(id) is { } preset && FormatFields.IsShown(preset, off)).ToList();
+            Assert.Equal(expected, shown);
+            Assert.DoesNotContain(psd.Id, shown);
+            Assert.True(shown.Count < profile.PresetIds.Count);
         }
         finally
         {
             store.Settings.TurnedOffFields = before;
+            profile.PresetIds = front;
+            store.Presets.Remove(psd);
+            store.SaveLibrary();
             window.Close();
         }
     }
@@ -866,26 +873,24 @@ public class DonutEditorTests
         TestServices.EnsureInitialized("en");
         var store = AppHost.Get<UserDataStore>();
         var before = store.Settings.TurnedOffFields.ToList();
-        var allOff = FormatFields.All.Where(f => f.CanTurnOff).Select(f => f.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        // A donut of a field that can be turned off, and one of its own conversions that turning every field off hides.
-        var (profile, member) = store.Profiles
-            .Where(p => !p.IsFallback && p.Id != "folders" && p.Extensions.Count > 0)
-            .Select(p => (Profile: p, Fields: RadialViewModel.PreviewFormats(p).SelectMany(FormatFields.Of).Select(f => f.Id).ToHashSet()))
-            .Where(c => c.Fields.Count > 0)
-            .SelectMany(c => store.Presets
-                .Where(q => !q.IsGroup && !FormatFields.IsShown(q.TargetFormat, allOff)
-                    && FormatRegistry.FindById(q.TargetFormat) is { } target && FormatFields.Of(target).All(f => c.Fields.Contains(f.Id)))
-                .Select(q => (c.Profile, q)))
-            .First();
+        var allOff = FormatFields.All.Where(f => f.CanTurnOff).Select(f => f.Id).ToList();
+        // A donut whose own field can be turned off (Design, for PSD files) and a group fanning out a
+        // Design conversion: no default donut is like that any more, so make one.
         var group = new Preset { Name = "Test group", Kind = PresetKind.Group };
-        group.SubPresetIds.Add(member.Id);
+        group.SubPresetIds.Add("to-psd");
         store.Presets.Add(group);
-        var back = profile.BackPresetIds?.ToList();
-        profile.BackPresetIds = [.. back ?? [], group.Id];
-        store.SaveLibrary();
+        var profile = new ToolbarProfile
+        {
+            Id = "test-design",
+            Name = "Design",
+            Extensions = ["psd"],
+            PresetIds = ["to-png"],
+            BackPresetIds = [group.Id],
+        };
+        store.Profiles.Add(profile);
         // Every field off: the donut still offers its own field's conversions (FORMAT-RULES rule 4), so the group has a
         // ring to show, on the donut on screen and in Group shown.
-        store.Settings.TurnedOffFields = [.. allOff];
+        store.Settings.TurnedOffFields = allOff;
         var (window, page, vm) = Open();
         var saved = vm.GroupRingSize;
         try
@@ -903,7 +908,7 @@ public class DonutEditorTests
         {
             vm.GroupRingSize = saved;
             store.Settings.TurnedOffFields = before;
-            profile.BackPresetIds = back;
+            store.Profiles.Remove(profile);
             store.Presets.Remove(group);
             store.SaveLibrary();
             window.Close();

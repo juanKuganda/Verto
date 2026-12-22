@@ -13,7 +13,7 @@ public partial class BackFaceTests
         ["images"] = (["to-png", "to-jpg", "to-webp", "to-gif", "to-pdf", "merge-pdf", "trace-svg"], ["tool-crop", "rotate", "remove-background", "remove-background-ai", "merge-images", "compress-image", "half-size", "tool-image-edit"]),
         ["pdf"] = (["to-png", "to-jpg", "to-docx", "to-xlsx", "to-txt"], ["pdf-edit", "pdf-split", "merge-pdf", "compress-pdf", "remove-metadata", "to-tiff", "to-html"]),
         ["office"] = (["to-pdf", "to-docx", "to-txt", "to-png", "merge-pdf"], ["to-md", "to-html", "pdf-long-image"]),
-        ["spreadsheets"] = (["to-pdf", "to-xlsx", "to-csv", "merge-pdf"], ["tool-sheet-studio", "to-docx"]),
+        ["spreadsheets"] = (["to-pdf", "to-xlsx", "to-csv", "merge-pdf"], ["to-docx"]), // Sheet Studio left in schema 145
         ["text"] = (["to-pdf", "to-docx", "to-html", "to-txt"], ["to-md", "to-jpg", "merge-pdf"]),
         ["mixed"] = (["to-pdf", "merge-pdf", "to-png", "to-txt"], ["to-jpg", "to-docx"]),
     };

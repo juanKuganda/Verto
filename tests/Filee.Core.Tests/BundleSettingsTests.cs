@@ -78,7 +78,7 @@ public class BundleSettingsTests
     {
         using var dir = new TempDir();
         var store = Configured(dir);
-        store.Settings.Proxy = "http://proxy.local:8080";
+        store.Settings.Proxy = "http://user:proxy-password@proxy.local:8080";
         store.Settings.OpenAiServerUrl = "http://192.168.1.5:1234";
         store.Settings.UiScale = 1.5;
         store.Settings.StartWithSystem = false;
@@ -91,7 +91,7 @@ public class BundleSettingsTests
         Assert.Equal(["donut", "enginePriority", "excludedProcesses", "language", "theme", "triggers", "turnedOffFields"],
             SettingsOf(path).Select(p => p.Key).Order().ToArray());
         var text = File.ReadAllText(path);
-        foreach (var secret in new[] { "proxy.local", "192.168.1.5", "--evil", @"C:\\Users\\me\\Out", "gs.exe", "uiScale" })
+        foreach (var secret in new[] { "proxy.local", "proxy-password", "192.168.1.5", "--evil", @"C:\\Users\\me\\Out", "gs.exe", "uiScale" })
             Assert.DoesNotContain(secret, text);
     }
 

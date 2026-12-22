@@ -1,6 +1,7 @@
 // A picture's file size range in the preset editor (#662): both ends in KB or MB, kept in megabytes in presets.json, a
 // minimum over the maximum not saved while it can be seen, and a picture under the minimum noted on the result.
 
+using System.Globalization;
 using System.Text.RegularExpressions;
 using Avalonia.Controls;
 using Avalonia.Headless;
@@ -86,7 +87,7 @@ public class PresetSizeRangeTests
                 // A part of a kilobyte shows as it is and is kept.
                 Box(window, "ImageMinSize").Value = 50.5m;
                 Pump();
-                Assert.Equal("50.5", Box(window, "ImageMinSize").Text);
+                Assert.Equal(50.5m.ToString(CultureInfo.CurrentCulture), Box(window, "ImageMinSize").Text); // id-ID writes 50,5
                 Assert.True(editor.Apply());
             });
             Assert.Equal(0.0505, read.Image.MinSizeMb);
@@ -115,7 +116,7 @@ public class PresetSizeRangeTests
         InEditor(preset, (editor, window) =>
         {
             Assert.Equal(unit, editor.ImageSizeUnit.Value);
-            Assert.Equal(shown, Box(window, "ImageMaxSize").Text);
+            Assert.Equal(decimal.Parse(shown, CultureInfo.InvariantCulture).ToString(CultureInfo.CurrentCulture), Box(window, "ImageMaxSize").Text); // shown is invariant; the box follows the UI culture (id-ID: 100,0006)
 
             // To the other unit and back: the same size.
             var other = unit == FileSizeUnit.KB ? FileSizeUnit.MB : FileSizeUnit.KB;

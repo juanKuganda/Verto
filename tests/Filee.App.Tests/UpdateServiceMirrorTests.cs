@@ -25,7 +25,7 @@ public class UpdateServiceMirrorTests
     [InlineData("linux-x64", "Filee-2.5.0-linux-x64.tar.gz", null)]
     public void Mirror_has_the_windows_files_under_their_version(string target, string name, string? expected)
     {
-        var updates = new UpdateService(NullLogger<UpdateService>.Instance, new Network()) { TargetPlatform = target };
+        var updates = new UpdateService(NullLogger<UpdateService>.Instance, new Network(), updatesEnabled: true) { TargetPlatform = target };
 
         Assert.Equal(expected, updates.MirrorUrl(name));
     }
@@ -138,7 +138,7 @@ public class UpdateServiceMirrorTests
         const string sums = "Filee-9.9.9-linux-x64-SHA256SUMS.txt";
         var network = new Network { GitHubFails = true };
         network.Serve(sums, Sums(archive, name)).Serve(name, archive);
-        var updates = new UpdateService(NullLogger<UpdateService>.Instance, network) { TargetPlatform = "linux-x64" };
+        var updates = new UpdateService(NullLogger<UpdateService>.Instance, network, updatesEnabled: true) { TargetPlatform = "linux-x64" };
         updates.UseRelease(new UpdateService.ReleaseFile(name, GitHub + name, archive.Length),
             new UpdateService.ReleaseFile(sums, GitHub + sums, 100));
 
@@ -171,7 +171,7 @@ public class UpdateServiceMirrorTests
 
     private static UpdateService Updates(Network network, string? publicKey, long size)
     {
-        var updates = new UpdateService(NullLogger<UpdateService>.Instance, network) { TargetPlatform = "win", UpdatePublicKey = publicKey };
+        var updates = new UpdateService(NullLogger<UpdateService>.Instance, network, updatesEnabled: true) { TargetPlatform = "win", UpdatePublicKey = publicKey };
         updates.UseRelease(new UpdateService.ReleaseFile(Setup, GitHub + Setup, size),
             new UpdateService.ReleaseFile(SumsName, GitHub + SumsName, 100));
         return updates;
@@ -211,7 +211,7 @@ public class UpdateServiceMirrorTests
             var url = request.RequestUri!.ToString();
             lock (Requests)
                 Requests.Add(url);
-            Assert.Contains("Filee", request.Headers.UserAgent.ToString()); // Cloudflare refuses an empty one
+            Assert.Contains("Verto", request.Headers.UserAgent.ToString()); // Cloudflare refuses an empty one
             if (url.StartsWith(GitHub, StringComparison.Ordinal))
             {
                 OnGitHub?.Invoke();

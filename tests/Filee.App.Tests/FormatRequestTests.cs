@@ -1,5 +1,5 @@
-// "Request this format" (issue #117): files of a type Filee can't read lead to the GitHub "Format request" form with
-// the extension filled in, from the toast of a failed conversion and when the donut closes on such files.
+// "Request this format" (issue #117) is not offered in Verto: it sent the user to the upstream GitHub form.
+// The extension plumbing stays, but the donut closing on unknown files shows no card.
 
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
@@ -21,7 +21,7 @@ public sealed class FormatRequestTests : IDisposable
         try { Directory.Delete(_folder, true); } catch (IOException) { }
     }
 
-    /// <summary>An extension no test has offered yet: the donut offers each one once while Filee runs.</summary>
+    /// <summary>An extension no test has offered yet.</summary>
     private static string NewExtension() => "q" + Guid.NewGuid().ToString("N")[..6];
 
     private string File(string name)
@@ -92,33 +92,27 @@ public sealed class FormatRequestTests : IDisposable
     }
 
     [AvaloniaFact]
-    public void The_donut_closing_on_unknown_files_offers_the_request_once()
+    public void The_donut_closing_on_unknown_files_offers_no_request_in_verto()
     {
         TestServices.EnsureInitialized("en");
         var radial = AppHost.Get<RadialController>();
         var windows = AppHost.Get<WindowService>();
-        var extension = NewExtension();
-        var song = File("song." + extension);
+        var song = File("song." + NewExtension());
         try
         {
-            radial.ShowForFiles(400, 400, [song]);
-            radial.Close(animate: false);
-            Pump();
-
-            var notice = windows.FormatRequestNotice;
-            Assert.NotNull(notice);
-            Assert.True(notice.IsVisible);
-            Assert.Equal(["." + extension], notice.Extensions);
-            notice.Close();
-            Pump();
-
-            // Once per extension while Filee runs.
+            // Verto shows no "Request this format" card: it sent the user to the upstream GitHub form
+            // (WindowService.ShowFormatRequestNotice is a no-op), so closing stays silent.
             radial.ShowForFiles(400, 400, [song]);
             radial.Close(animate: false);
             Pump();
             Assert.Null(windows.FormatRequestNotice);
 
-            // Files Filee reads: nothing to request, even mixed with an unknown type (the toast covers that one).
+            radial.ShowForFiles(400, 400, [song]);
+            radial.Close(animate: false);
+            Pump();
+            Assert.Null(windows.FormatRequestNotice);
+
+            // Files Verto reads, mixed with an unknown type: still no card.
             radial.ShowForFiles(400, 400, [File("notes.txt"), File("song." + NewExtension())]);
             radial.Close(animate: false);
             Pump();

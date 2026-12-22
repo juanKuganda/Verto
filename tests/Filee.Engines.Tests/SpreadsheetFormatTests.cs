@@ -1,11 +1,10 @@
 // XLS, ODS and TSV without Excel or LibreOffice: XLS and ODS are read in-process with what the cells show, values
 // and number formats, XLSX / XLS / ODS / CSV / TSV convert to each other keeping real numbers, and XLS / ODS / TSV
-// become HWPX and PDF. Inputs come from XlsBuilder, OdsBuilder and XlsxBuilder; LibreOffice, when installed,
-// cross-checks the ODS we write and the ODS / XLS it writes.
+// become HWPX and PDF. Inputs come from XlsBuilder, OdsBuilder and XlsxBuilder. There is no LibreOffice
+// cross-check: the LibreOffice converter went with the Fase 1 scope cut.
 
 using System.IO.Compression;
 using System.Text;
-using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Filee.Core.Conversion;
 using Filee.Core.Presets;
@@ -26,10 +25,8 @@ public class SpreadsheetFormatTests(EngineFixture fx) : IClassFixture<EngineFixt
     /// <summary>1 October 2026 as an Excel serial date.</summary>
     private const double October1 = 46296;
 
-    private static readonly string[] OptionalEngines = ["pandoc", "libreoffice"];
-
     private RoutePlanner BuiltInPlanner(params string[] assumeInstalled) =>
-        new ConverterCatalog(fx.Converters.Where(c => !OptionalEngines.Contains(c.Id))) { Priority = fx.Catalog.Priority }
+        new ConverterCatalog(fx.Converters) { Priority = fx.Catalog.Priority }
             .CreatePlanner(assumeInstalled);
 
     private async Task<IReadOnlyList<string>> ConvertAsync(string input, string target)
@@ -617,8 +614,8 @@ public class SpreadsheetFormatTests(EngineFixture fx) : IClassFixture<EngineFixt
     public void Spreadsheets_convert_without_libreoffice(string from, string to, string engines)
     {
         Assert.Equal(engines.Split(','), BuiltInPlanner("rhwp").Plan(from, to)!.Steps.Select(s => s.Converter.Id));
-        // Built-in conversions win even when LibreOffice is installed.
-        Assert.DoesNotContain(fx.Catalog.CreatePlanner(["libreoffice", "rhwp"]).Plan(from, to)!.Steps, s => s.Converter.Id == "libreoffice");
+        // No LibreOffice converter is registered at all since the Fase 1 scope cut.
+        Assert.DoesNotContain(fx.Converters, c => c.Id == "libreoffice");
     }
 
     [Fact]
@@ -629,59 +626,4 @@ public class SpreadsheetFormatTests(EngineFixture fx) : IClassFixture<EngineFixt
         Assert.DoesNotContain(engine.Edges, e => e.To == "xls"); // XLS is read only; writing it needs LibreOffice
     }
 
-    // ───────────────────────── LibreOffice cross-check ─────────────────────────
-
-    [Fact]
-    public async Task LibreOffice_reads_our_ods_and_we_read_its_ods_and_xls()
-    {
-        var libreOffice = fx.Converters.Single(c => c.Id == "libreoffice");
-        Assert.SkipUnless(fx.Catalog.StatusOf(libreOffice).IsAvailable, "LibreOffice not installed");
-        var dir = fx.NewFolder();
-        var xlsx = OfficeTests.SalesWorkbook(dir);
-        var ods = Assert.Single(await ConvertAsync(xlsx, "ods"));
-
-        var books = new Dictionary<string, Workbook>
-        {
-            ["our ODS opened by LibreOffice"] = XlsxReader.Read(await LibreOfficeAsync(libreOffice, ods, "ods", "xlsx")),
-            ["ODS by LibreOffice"] = OdsReader.Read(await LibreOfficeAsync(libreOffice, xlsx, "xlsx", "ods")),
-            ["XLS by LibreOffice"] = XlsReader.Read(await LibreOfficeAsync(libreOffice, xlsx, "xlsx", "xls")),
-        };
-        foreach (var (name, book) in books)
-        {
-            var sales = book.Sheets[0];
-            // An ODS by LibreOffice keeps the text Calc showed (text:p), with the separators of Calc's locale
-            // ("1.350.000원", "12,8%" on a German system): compare those without the separators.
-            Func<string, string> shown = name == "ODS by LibreOffice" ? WithoutSeparators : text => text;
-            Assert.True(new[] { "매출", "메모", "넓은 표" }.SequenceEqual(book.Sheets.Select(s => s.Name)), name);
-            Assert.True(shown(sales.Get(2, 1)!.Text) == shown("1,350,000원"), $"{name}: {sales.Get(2, 1)!.Text}");
-            Assert.True(shown(sales.Get(2, 3)!.Text) == shown("12.8%"), $"{name}: {sales.Get(2, 3)!.Text}");
-            // LibreOffice shows built-in dates in its own locale's order: compare the value.
-            Assert.True(sales.Get(2, 2)!.Value == October1, $"{name}: {sales.Get(2, 2)!.Value}");
-            Assert.True(shown(sales.Get(4, 1)!.Text) == shown("2,220,000원"), $"{name}: {sales.Get(4, 1)!.Text}");
-            Assert.True(new CellRange(0, 0, 0, 3) == Assert.Single(sales.Merges), name);
-            Assert.True(sales.Get(1, 0)!.Style.Align == CellAlign.Center, name);
-            // LibreOffice measures character widths with its own fonts, so widths it writes move by up to a fifth. XLS
-            // keeps Excel's unit, but for Korean text LibreOffice measures with its locale's default East Asian font
-            // (Microsoft YaHei on a German system: 15.27 for 14). The ratio of the columns stays.
-            Assert.True(Math.Abs(sales.ColumnWidth(0) - 14) <= 14 * 0.25, $"{name}: {sales.ColumnWidth(0)}");
-            Assert.True(Math.Abs(sales.ColumnWidth(0) / sales.ColumnWidth(1) - 14.0 / 12) < 0.02, $"{name}: {sales.ColumnWidth(0)} / {sales.ColumnWidth(1)}");
-        }
-    }
-
-    /// <summary>"1.350.000원" and "1,350,000원" as "1350000원", "12,8 %" and "12.8%" as "12.8%".</summary>
-    private static string WithoutSeparators(string text) =>
-        Regex.Replace(Regex.Replace(text, @"(?<=\d)[.,\u00A0\u202F' ](?=\d{3}(?!\d))", ""), @"(?<=\d),(?=\d)", ".").Replace(" %", "%");
-
-    private async Task<string> LibreOfficeAsync(IConverter libreOffice, string input, string from, string to)
-    {
-        var output = Path.Combine(Path.GetDirectoryName(input)!, $"{Path.GetFileNameWithoutExtension(input)}.lo-{from}.{to}");
-        var written = await libreOffice.ConvertAsync(new ConversionStep(input, from, to, new Preset(), new FixedPath(output), fx.NewFolder()),
-            null, TestContext.Current.CancellationToken);
-        return written.Single();
-    }
-
-    private sealed class FixedPath(string path) : IOutputAllocator
-    {
-        public string? Allocate(string extension, string? suffix = null) => path;
-    }
 }

@@ -70,9 +70,13 @@
       <_Parameter1>RepositoryUrl</_Parameter1>
       <_Parameter2>$(FileeRepositoryUrl)</_Parameter2>
     </AssemblyAttribute>
-    <!-- Published builds (installer, portable zip) set -p:FileeRelease=true: only they register Explorer and startup
-         entries (UpdateService.IsReleaseBuild), so running from source leaves the user's system alone. -->
-    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute" Condition="'$(FileeRelease)' == 'true'">
+    <!-- Published builds register Explorer and startup entries (UpdateService.IsReleaseBuild reads this
+         metadata; SystemIntegrationService.RegistrationEnabled defaults to it). The publish scripts build
+         Release, so Release carries the mark by itself: a script that forgets -p:FileeRelease=true must not
+         ship a build whose "start with the system" toggle silently does nothing. Debug builds (running from
+         source, the tests) stay unmarked and leave the user's system alone. -p:FileeRelease=false opts a
+         Release build out explicitly; -p:FileeRelease=true marks any configuration. -->
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute" Condition="'$(FileeRelease)' == 'true' Or ('$(Configuration)' == 'Release' And '$(FileeRelease)' != 'false')">
       <_Parameter1>FileeRelease</_Parameter1>
       <_Parameter2>true</_Parameter2>
     </AssemblyAttribute>

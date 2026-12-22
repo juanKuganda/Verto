@@ -54,6 +54,28 @@ public class RecentConversionTests
     }
 
     [AvaloniaFact]
+    public void Clearing_the_thumbnail_cache_forgets_the_pictures()
+    {
+        // Clear history goes through here: the cleared conversions' thumbnails must not stay in memory.
+        var folder = Directory.CreateTempSubdirectory("filee-thumbs-").FullName;
+        try
+        {
+            var picture = Path.Combine(folder, "cleared.png");
+            WritePicture(picture, 120, 120, SKEncodedImageFormat.Png);
+            Assert.NotNull(HistoryThumbnails.Load(picture));
+            Assert.NotNull(HistoryThumbnails.Cached(picture));
+
+            HistoryThumbnails.ClearCache();
+
+            Assert.Null(HistoryThumbnails.Cached(picture));
+        }
+        finally
+        {
+            Directory.Delete(folder, true);
+        }
+    }
+
+    [AvaloniaFact]
     public void A_photo_turned_by_its_exif_orientation_shows_upright()
     {
         var folder = Directory.CreateTempSubdirectory("filee-thumbs-").FullName;

@@ -64,14 +64,10 @@ $cache = Join-Path $PSScriptRoot '.cache'
 if (-not $Destination) { $Destination = Join-Path $cache 'verto-explorer-menu' }
 $work = Join-Path $cache 'verto-explorer-menu-obj'
 
-function Resolve-SourceFile([string]$plain, [string]$newName) {
-    # File .new adalah kandidat yang belum diaktifkan Juan; nama polos menang
-    # bila Juan sudah mengganti namanya. Keduanya tidak ada = berhenti.
+function Resolve-SourceFile([string]$plain) {
     $plainPath = Join-Path $PSScriptRoot $plain
     if (Test-Path -LiteralPath $plainPath) { return $plainPath }
-    $newPath = Join-Path $PSScriptRoot $newName
-    if (Test-Path -LiteralPath $newPath) { return $newPath }
-    throw "Tidak ketemu: $plainPath maupun $newPath"
+    throw "Tidak ketemu: $plainPath"
 }
 
 
@@ -129,8 +125,8 @@ function Get-Zig {
     return $exe
 }
 
-$manifestSource = Resolve-SourceFile 'verto-explorer-menu-AppxManifest.xml' 'verto-explorer-menu-AppxManifest.xml.new'
-$toolSource = Resolve-SourceFile 'tools\make-verto-explorer-package.cs' 'tools\make-verto-explorer-package.cs.new'
+$manifestSource = Resolve-SourceFile 'verto-explorer-menu-AppxManifest.xml'
+$toolSource = Resolve-SourceFile 'tools\make-verto-explorer-package.cs'
 $logo = Join-Path $root 'src\Filee.App\Assets\Icons\filee.png'
 if (-not (Test-Path -LiteralPath $logo)) { throw "Logo paket tidak ada: $logo" }
 $sourceC = Join-Path $root 'src\Filee.ExplorerMenu\FileeExplorerMenu.c'

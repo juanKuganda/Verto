@@ -94,6 +94,16 @@ public partial class GeneralPage : UserControl
             Vm.Import(path, chosen);
     }
 
+    /// <summary>Clearing the history asks first, the same confirmation as on the Home page.</summary>
+    private async void OnClearHistory(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is null || TopLevel.GetTopLevel(this) is not Window owner)
+            return;
+        var loc = AppHost.Get<ILocalizer>();
+        if (await AppHost.Get<WindowService>().ConfirmAsync(owner, loc["general.clear_history_confirm"], destructive: true))
+            Vm.ClearHistoryCommand.Execute(null);
+    }
+
     private async void OnReset(object? sender, RoutedEventArgs e)
     {
         if (Vm is null || TopLevel.GetTopLevel(this) is not Window owner)

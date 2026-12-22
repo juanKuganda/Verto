@@ -27,6 +27,14 @@ public static class RmbgModel
     /// <summary>Preset id of "Hapus Background AI".</summary>
     public const string PresetId = "remove-background-ai";
 
+    /// <summary>
+    /// Still-picture formats the AI converter reads directly (HEIC included: it is in
+    /// ImageEncoder.Readable). Other pictures reach it as a PNG first; anything else has no AI route.
+    /// Kept here so availability checks and the converter agree on the list.
+    /// </summary>
+    public static readonly IReadOnlyList<string> SourceFormats =
+        ["png", "jpg", "webp", "bmp", "heic", "tiff", "avif", "tga"];
+
     /// <summary>The only URL this feature ever fetches: BRIA's own ONNX export on Hugging Face.</summary>
     public const string DownloadUrl =
         "https://huggingface.co/briaai/RMBG-1.4/resolve/main/onnx/model.onnx";
@@ -59,8 +67,9 @@ public static class RmbgModel
 
     /// <summary>
     /// True when a file of exactly the pinned size sits at <see cref="ModelPath"/>. Cheap enough for
-    /// <c>IConverter.GetStatus()</c>; the hash is verified at download time and again by
-    /// <see cref="VerifyAsync"/> before first use in a session is the converter's choice.
+    /// <c>IConverter.GetStatus()</c>; the hash itself is verified at download time and again by
+    /// <see cref="VerifyBeforeLoad"/> before a session is built from the file, so a same-size
+    /// substituted or corrupted model is never loaded.
     /// </summary>
     public static bool IsDownloaded =>
         File.Exists(ModelPath) && new FileInfo(ModelPath).Length == ExpectedSizeBytes;
@@ -118,6 +127,7 @@ public static class RmbgModel
                 // Same folder, so the rename is atomic: the converter sees the old file or the verified
                 // new one, never a half-written model.
                 File.Move(partPath, destinationPath, overwrite: true);
+                ForgetVerified();
                 progress?.Report(1);
             }
             catch (Exception downloadFailure)
@@ -184,6 +194,60 @@ public static class RmbgModel
         return string.Equals(Convert.ToHexStringLower(hash), ExpectedSha256, StringComparison.Ordinal);
     }
 
+    // The stamp (path, size, mtime, expected hash) of the last file that verified, so building a
+    // session does not re-hash 176 MB when nothing changed. A file replaced in place gets a new
+    // mtime (or size) and is hashed again; only a replacement that also restores the exact mtime
+    // and size would be trusted, which needs deliberate tampering with the user's own data folder.
+    private static readonly Lock VerifiedLock = new();
+    private static (string Path, long Length, DateTime WrittenUtc, string Sha256)? _verifiedStamp;
+
+    /// <summary>
+    /// True when the file at <paramref name="path"/> is exactly the pinned model, by SHA-256. The
+    /// converter calls this before building an ONNX session from the file: <see cref="IsDownloaded"/>
+    /// only checks the size, so without this a corrupted or substituted same-size file would be
+    /// loaded. Cached by size and mtime (see <see cref="_verifiedStamp"/>); false, not an
+    /// exception, when the file is absent or unreadable.
+    /// </summary>
+    public static bool VerifyBeforeLoad(string path) => VerifyHashCached(path, ExpectedSha256);
+
+    /// <summary><see cref="VerifyBeforeLoad"/> against a given hash, so tests can use a small file.</summary>
+    internal static bool VerifyHashCached(string path, string expectedSha256)
+    {
+        var info = new FileInfo(path);
+        if (!info.Exists)
+            return false;
+        var stamp = (info.FullName, info.Length, info.LastWriteTimeUtc, expectedSha256);
+        lock (VerifiedLock)
+        {
+            if (_verifiedStamp == stamp)
+                return true;
+        }
+        bool matches;
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+                bufferSize: 81920);
+            var hash = SHA256.HashData(stream);
+            matches = string.Equals(Convert.ToHexStringLower(hash), expectedSha256, StringComparison.Ordinal);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+        if (matches)
+        {
+            lock (VerifiedLock)
+                _verifiedStamp = stamp;
+        }
+        return matches;
+    }
+
+    private static void ForgetVerified()
+    {
+        lock (VerifiedLock)
+            _verifiedStamp = null;
+    }
+
     /// <summary>
     /// Re-checks the installed model against the pinned size and SHA-256. False when it is absent, the wrong
     /// size, or corrupted (the UI then offers the download again; <see cref="DownloadAsync(IProgress{double}, CancellationToken)"/>
@@ -201,6 +265,7 @@ public static class RmbgModel
         if (!File.Exists(ModelPath))
             return false;
         File.Delete(ModelPath);
+        ForgetVerified();
         return true;
     }
 

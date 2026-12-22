@@ -12,7 +12,11 @@ public static class BuiltInData
     public const string SameAsSource = "*";
 
 
-    /// <summary>The "PDF/A" preset (#1367): any PDF Filee writes, PDF → PDF too, made PDF/A-2b for archiving.</summary>
+    /// <summary>
+    /// The removed "PDF/A" preset (#1367): Verto has no PDF archiver (Ghostscript is not offered), so
+    /// the preset promised what it could not do and is gone from the built-ins. The id stays for the
+    /// migration that prunes it from old libraries and for availability of a renamed copy.
+    /// </summary>
     public const string PdfAId = "pdf-a";
 
     /// <summary>The "Flatten PDF" preset (#2140): annotations and form fields drawn into the pages.</summary>
@@ -46,6 +50,10 @@ public static class BuiltInData
         // ditulis engine media, searchable PDF butuh OCR, translate dan upscale butuh engine AI, metadata
         // butuh engine metadata. Tanpa baris ini presetnya lolos saringan target lalu gagal "belum ada engine".
         "to-heic", "searchable-pdf", "translate", "tool-upscale", "tool-metadata",
+        // Renderer/archiver-nya tidak ada di Verto (audit konversi 22 Des 2026): Sheet Studio tidak
+        // punya renderer spreadsheet, PDF/A tidak punya archiver. Presetnya dihapus dari bawaan;
+        // library lama dibersihkan migrasi schema 145 lewat RemovedBuiltInPresets.
+        "tool-sheet-studio", PdfAId,
     };
 
     /// <summary>Whether a built-in preset belongs to the Juanvert scope (see above).</summary>
@@ -105,6 +113,7 @@ public static class BuiltInData
         new() { Id = "mp4-hevc", Name = "MP4 HEVC" },
         new() { Id = "office", Name = "", NameKey = "profile.office" },
         new() { Id = "pdf", Name = "", NameKey = "profile.pdf" },
+        new() { Id = PdfAId, Name = "", NameKey = "preset.pdf_a" },
         new() { Id = "pdf-slides", Name = "", NameKey = "preset.pdf_slides" },
         new() { Id = "presentations", Name = "", NameKey = "profile.presentations" },
         new() { Id = "searchable-pdf", Name = "", NameKey = "preset.searchable_pdf" },
@@ -192,6 +201,7 @@ public static class BuiltInData
         new() { Id = "to-zip", Name = "ZIP", NameKey = "preset.extract" },
         new() { Id = "tool-clip", Name = "", NameKey = "preset.clip" },
         new() { Id = "tool-metadata", Name = "", NameKey = "preset.metadata" },
+        new() { Id = "tool-sheet-studio", Name = "", NameKey = "preset.sheet_studio" },
         new() { Id = "tool-upscale", Name = "", NameKey = "preset.upscale" },
         new() { Id = "translate", Name = "", NameKey = "preset.translate" },
         new() { Id = "vector", Name = "", NameKey = "profile.vector" },
@@ -274,11 +284,6 @@ public static class BuiltInData
         .. BackgroundPresets(),
         new()
         {
-            Id = "tool-sheet-studio", NameKey = "preset.sheet_studio", TargetFormat = "pdf",
-            Kind = PresetKind.Tool, Output = { FileNamePattern = "{name}_prepared" },
-        },
-        new()
-        {
             Id = "tool-pdf-crop", NameKey = "preset.pdf_crop", TargetFormat = SameAsSource,
             Kind = PresetKind.Tool, Output = { FileNamePattern = "{name}_cropped" },
         },
@@ -339,7 +344,6 @@ public static class BuiltInData
             Pdf = { SplitPages = true, AskPageRange = true }, Output = { Location = OutputLocation.Subfolder, SubfolderName = "{name}" },
         },
         .. PdfCompressionPresets(),
-        .. PdfAPresets(),
         .. CleanScanPresets(),
         .. FlattenPdfPresets(),
         .. MediaToolPresets(),
@@ -567,20 +571,6 @@ public static class BuiltInData
         },
     ];
 
-    /// <summary>
-    /// "PDF/A": a PDF, or a document converted to PDF, as PDF/A-2b (added in settings schema 80), rewritten by
-    /// Ghostscript when it is available. On no donut, like "Compress PDF".
-    /// </summary>
-    public static List<Preset> PdfAPresets() =>
-    [
-        new()
-        {
-            Id = PdfAId, NameKey = "preset.pdf_a", TargetFormat = "pdf",
-            Document = { PdfA = true }, Output = { FileNamePattern = "{name}_pdfa" },
-        },
-    ];
-
-
     /// <summary>Raster → SVG tracing, in colour and as black line art (added in settings schema 16).</summary>
     public static List<Preset> TracePresets() =>
     [
@@ -683,7 +673,7 @@ public static class BuiltInData
                 "office" => (["to-pdf", "to-docx", "to-txt", "to-png", "merge-pdf"],
                     ["to-md", "to-html", "pdf-long-image"]),
                 "spreadsheets" => (["to-pdf", "to-xlsx", "to-csv", "merge-pdf"],
-                    ["tool-sheet-studio", "to-docx"]),
+                    ["to-docx"]),
                 "text" => (["to-pdf", "to-docx", "to-html", "to-txt"],
                     ["to-md", "to-jpg", "merge-pdf"]),
                 "mixed" => (["to-pdf", "merge-pdf", "to-png", "to-txt"], ["to-jpg", "to-docx"]),

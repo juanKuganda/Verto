@@ -21,6 +21,18 @@
 //  * The instance is invisible, exports to a temp PDF, then quits without saving and every COM object is
 //    released in reverse order. If documents the user opened appeared in the process meanwhile, Quit is
 //    skipped so their work is not closed under them.
+//  * The three Options values changed below (UpdateLinksAtOpen, ConfirmConversions, SaveNormalPrompt)
+//    are the user's persistent Word settings, shared by every Word instance on this profile, so a fresh
+//    automation instance does not isolate them: left changed, they would outlive the conversion. Their
+//    original values are read before anything is changed and restored in the finally, after the document
+//    is closed and before Quit (Quit is when Word persists them), or before the instance is left running
+//    for the user. That finally also runs on the timeout/kill path, once the STA thread unwinds; if the
+//    killed server is already gone the restore attempt fails, is logged with the original value, and
+//    cannot be verified, because there is no live instance left to restore through.
+//  * Known debt, not closed: UpdateLinksAtOpen=false is not proof that every external reference in the
+//    document is inert. An attached template can still be loaded from its stored path, INCLUDETEXT
+//    fields can still be refreshed when fields update, and linked OLE objects can still reach their
+//    source. None of those paths has been verified shut here, so do not claim they are.
 
 using System.Diagnostics;
 using System.Runtime.InteropServices;
@@ -118,9 +130,50 @@ public sealed class WordComConverter : IConverter
             return EngineStatus.Unavailable("engine.reason.unsupported_platform");
         if (!IsWordInstalled())
             return EngineStatus.Unavailable("engine.reason.not_installed", "Microsoft Word (Word.Application)");
-        // No version: reading it would mean starting Word just to ask, which GetStatus must never do.
-        return EngineStatus.Available("DOCX, DOCM, DOC → PDF (Microsoft Word)");
+        // The version comes from the registry, never from starting Word just to ask, which
+        // GetStatus must never do.
+        return EngineStatus.Available("DOCX, DOCM, DOC → PDF (Microsoft Word)", WordVersion());
     }
+
+    /// <summary>
+    /// The installed Word version without starting Word: the Click-to-Run configuration reports
+    /// the full build ("16.0.17928.20156"); the COM registration's CurVer ("Word.Application.16")
+    /// is the fallback for MSI installs. Null when neither can be read.
+    /// </summary>
+    private static string? WordVersion()
+    {
+        if (RegistryString(HkeyLocalMachine, @"SOFTWARE\Microsoft\Office\ClickToRun\Configuration", "VersionToReport") is { Length: > 0 } reported)
+            return $"Microsoft Word {reported}";
+        var curVer = RegistryString(HkeyClassesRoot, @"Word.Application\CurVer", null);
+        var suffix = curVer is null ? null : curVer[(curVer.LastIndexOf('.') + 1)..];
+        return suffix is { Length: > 0 } && suffix.All(char.IsAsciiDigit) ? $"Microsoft Word {suffix}.0" : null;
+    }
+
+    private static readonly nint HkeyClassesRoot = unchecked((nint)0x80000000);
+    private static readonly nint HkeyLocalMachine = unchecked((nint)0x80000002);
+
+    private static string? RegistryString(nint hive, string subKey, string? valueName)
+    {
+        // RRF_RT_REG_SZ: only a plain string counts, never another registry type reinterpreted.
+        const uint rrfRtRegSz = 0x00000002;
+        var buffer = new char[256];
+        var size = (uint)(buffer.Length * sizeof(char));
+        try
+        {
+            if (RegGetValueW(hive, subKey, valueName, rrfRtRegSz, IntPtr.Zero, buffer, ref size) != 0 || size < sizeof(char))
+                return null;
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return null;
+        }
+        var text = new string(buffer, 0, (int)(size / sizeof(char))).TrimEnd('\0');
+        return text.Length > 0 ? text : null;
+    }
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int RegGetValueW(nint hive, string subKey, string? valueName, uint flags,
+        IntPtr type, char[] buffer, ref uint size);
 
     public async Task<IReadOnlyList<string>> ConvertAsync(ConversionStep step, IProgress<double>? progress, CancellationToken cancellationToken)
     {
@@ -249,6 +302,16 @@ public sealed class WordComConverter : IConverter
         object? document = null;
         object? options = null;
         var existingInstance = false;
+        // The user's original Options values, read before any of them is changed (see the header). Null
+        // means the value could not be read; that option is then left untouched rather than changed
+        // without a way back. A restore flag is set only when the original differs from the value this
+        // converter forces, so an option that was already off needs no restore on a dead instance.
+        bool? originalUpdateLinksAtOpen = null;
+        bool? originalConfirmConversions = null;
+        bool? originalSaveNormalPrompt = null;
+        var restoreUpdateLinksAtOpen = false;
+        var restoreConfirmConversions = false;
+        var restoreSaveNormalPrompt = false;
         object missing = Type.Missing;
 
         try
@@ -278,6 +341,28 @@ public sealed class WordComConverter : IConverter
                     "Microsoft Word returned the process that was already running, so Word accuracy mode will not use it.");
             }
 
+            // Read the user's Options values before changing a single setting, so every change below can
+            // be undone in the finally. UpdateLinksAtOpen must be readable as well as settable: changing
+            // it without knowing the original would leave the user's setting altered with no way back,
+            // so an unreadable value refuses the conversion here, before anything was changed. The other
+            // two are best-effort in both directions: unreadable means left exactly as the user has them.
+            options = app.Options;
+            dynamic wordOptions = options;
+            try
+            {
+                originalUpdateLinksAtOpen = (bool)wordOptions.UpdateLinksAtOpen;
+            }
+            catch (Exception ex) when (ex is COMException or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException
+                or InvalidComObjectException)
+            {
+                throw new InvalidOperationException(
+                    "Microsoft Word would not report its link-update setting, so Word accuracy mode will not open the document.", ex);
+            }
+            originalConfirmConversions = TryReadOption(
+                () => (bool)wordOptions.ConfirmConversions, "Options.ConfirmConversions");
+            originalSaveNormalPrompt = TryReadOption(
+                () => (bool)wordOptions.SaveNormalPrompt, "Options.SaveNormalPrompt");
+
             // Fence the instance in before any document is opened. AutomationSecurity first and
             // unconditionally: with ForceDisable no macro in the document (AutoOpen included) can run,
             // which is what makes opening a .docm acceptable at all.
@@ -287,13 +372,37 @@ public sealed class WordComConverter : IConverter
             TrySet(() => app.ScreenUpdating = false, "ScreenUpdating");
             TrySet(() => app.FeatureInstall = MsoFeatureInstallNone, "FeatureInstall");
 
-            options = app.Options;
-            dynamic wordOptions = options;
-            // No link updates at open (no network, no prompt), no conversion prompt, no Normal-template
-            // save prompt on the way out.
-            TrySet(() => wordOptions.UpdateLinksAtOpen = false, "Options.UpdateLinksAtOpen");
-            TrySet(() => wordOptions.ConfirmConversions = false, "Options.ConfirmConversions");
-            TrySet(() => wordOptions.SaveNormalPrompt = false, "Options.SaveNormalPrompt");
+            // No link updates at open (no network, no prompt): mandatory, not best-effort. A document with
+            // external links must never make Word fetch them, so if this cannot be set and read back as off,
+            // the conversion refuses here and the caller falls back to the built-in rhwp route.
+            try
+            {
+                // Armed before the assignment: if the set throws after partly applying, the finally
+                // still puts the original back.
+                restoreUpdateLinksAtOpen = originalUpdateLinksAtOpen == true;
+                wordOptions.UpdateLinksAtOpen = false;
+                if ((bool)wordOptions.UpdateLinksAtOpen)
+                    throw new InvalidOperationException(
+                        "Microsoft Word would not turn off link updates at open, so Word accuracy mode will not open the document.");
+            }
+            catch (Exception ex) when (ex is COMException or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException
+                or InvalidComObjectException)
+            {
+                throw new InvalidOperationException(
+                    "Microsoft Word would not turn off link updates at open, so Word accuracy mode will not open the document.", ex);
+            }
+            // No conversion prompt, no Normal-template save prompt on the way out. Only when the original
+            // was read above: an option whose original is unknown is never changed (see TryReadOption).
+            if (originalConfirmConversions is not null)
+            {
+                restoreConfirmConversions = originalConfirmConversions.Value;
+                TrySet(() => wordOptions.ConfirmConversions = false, "Options.ConfirmConversions");
+            }
+            if (originalSaveNormalPrompt is not null)
+            {
+                restoreSaveNormalPrompt = originalSaveNormalPrompt.Value;
+                TrySet(() => wordOptions.SaveNormalPrompt = false, "Options.SaveNormalPrompt");
+            }
 
             progress?.Report(0.3);
 
@@ -352,10 +461,29 @@ public sealed class WordComConverter : IConverter
                     dynamic doc = document;
                     doc.Close(WdDoNotSaveChanges, missing, missing);
                 }
-                catch (Exception ex) when (ex is COMException or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException)
+                catch (Exception ex) when (ex is COMException or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException
+                    or InvalidComObjectException)
                 {
                     _logger?.LogWarning(ex, "Closing the document in Microsoft Word failed; quitting without saving instead.");
                 }
+            }
+
+            // Put the user's persistent Options values back on every path that changed them: success,
+            // exception, and timeout/kill (the STA thread unwinds through this finally after its process
+            // is killed, and the restore is attempted against whatever is left of the instance). After
+            // the document closes, so the fences stay up while it is open, and before Quit, because Quit
+            // is when Word persists these settings; likewise before the instance is left running for the
+            // user below, so they never inherit this converter's settings. An existing instance was
+            // refused before anything was changed, so there is nothing to restore on it. Each value is
+            // restored independently and read back; a failure (above all a server already killed) is
+            // logged with the original value instead of being swallowed or claimed as done.
+            if (!existingInstance && options is not null)
+            {
+                RestoreWordOptions(
+                    options,
+                    (originalUpdateLinksAtOpen, restoreUpdateLinksAtOpen),
+                    (originalConfirmConversions, restoreConfirmConversions),
+                    (originalSaveNormalPrompt, restoreSaveNormalPrompt));
             }
 
             if (word is not null && !existingInstance)
@@ -380,7 +508,8 @@ public sealed class WordComConverter : IConverter
                         run.QuitIssued = true;
                     }
                 }
-                catch (Exception ex) when (ex is COMException or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException)
+                catch (Exception ex) when (ex is COMException or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException
+                    or InvalidComObjectException)
                 {
                     _logger?.LogWarning(ex, "Quitting Microsoft Word failed; its process is checked and stopped if it lingers.");
                 }
@@ -411,9 +540,79 @@ public sealed class WordComConverter : IConverter
         {
             set();
         }
-        catch (Exception ex) when (ex is COMException or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException)
+        catch (Exception ex) when (ex is COMException or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException
+            or InvalidComObjectException)
         {
             _logger?.LogWarning(ex, "Microsoft Word would not set {Property}; continuing without it.", property);
+        }
+    }
+
+    /// <summary>
+    /// Reads one of the user's Options values before this converter changes it. Null when it cannot be
+    /// read; the caller then leaves that option untouched, because a change without a known original
+    /// could never be put back.
+    /// </summary>
+    private bool? TryReadOption(Func<bool> read, string property)
+    {
+        try
+        {
+            return read();
+        }
+        catch (Exception ex) when (ex is COMException or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException
+            or InvalidComObjectException)
+        {
+            _logger?.LogWarning(ex,
+                "Microsoft Word would not report {Property}; leaving the user's setting unchanged.", property);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Restores the user's original Options values (only the ones this converter actually changed),
+    /// each independently, so one failure cannot block the others. Late binding against an instance
+    /// that is already gone, above all one killed after a timeout, throws here; that is logged with
+    /// the original value, never silently treated as restored.
+    /// </summary>
+    private void RestoreWordOptions(
+        object options,
+        (bool? Original, bool Changed) updateLinksAtOpen,
+        (bool? Original, bool Changed) confirmConversions,
+        (bool? Original, bool Changed) saveNormalPrompt)
+    {
+        dynamic wordOptions = options;
+        RestoreOption("Options.UpdateLinksAtOpen", updateLinksAtOpen,
+            () => wordOptions.UpdateLinksAtOpen = updateLinksAtOpen.Original!.Value,
+            () => (bool)wordOptions.UpdateLinksAtOpen);
+        RestoreOption("Options.ConfirmConversions", confirmConversions,
+            () => wordOptions.ConfirmConversions = confirmConversions.Original!.Value,
+            () => (bool)wordOptions.ConfirmConversions);
+        RestoreOption("Options.SaveNormalPrompt", saveNormalPrompt,
+            () => wordOptions.SaveNormalPrompt = saveNormalPrompt.Original!.Value,
+            () => (bool)wordOptions.SaveNormalPrompt);
+    }
+
+    private void RestoreOption(
+        string property, (bool? Original, bool Changed) option, Action restore, Func<bool> readBack)
+    {
+        if (!option.Changed || option.Original is not { } original)
+            return;
+        try
+        {
+            restore();
+            if (readBack() != original)
+            {
+                _logger?.LogError(
+                    "Microsoft Word did not restore {Property} to {Original}; the user's Word setting may be left changed.",
+                    property, original);
+            }
+        }
+        catch (Exception ex) when (ex is COMException or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException
+            or InvalidComObjectException)
+        {
+            _logger?.LogError(ex,
+                "Restoring {Property} to {Original} failed, as it does when the Word instance is already " +
+                "gone (for example killed after a timeout); the user's Word setting may be left changed.",
+                property, original);
         }
     }
 

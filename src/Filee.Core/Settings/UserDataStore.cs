@@ -48,10 +48,44 @@ public sealed class UserDataStore
     /// </summary>
     public static string DefaultDirectory => OverrideDirectory ?? AppIdentity.RoamingDataDirectory;
 
-    internal static string? DirectoryFrom(string? value) =>
-        string.IsNullOrWhiteSpace(value) ? null : Path.TrimEndingDirectorySeparator(Path.GetFullPath(value.Trim()));
+    /// <summary>
+    /// The full path in <paramref name="value"/>, or null when it is unset or not a usable path at all
+    /// (illegal characters, too long): an invalid VERTO_DATA_DIR is ignored like an unset one, so start-up
+    /// falls back to the legacy variable or the default folder instead of ending on an unhandled
+    /// <see cref="ArgumentException"/> before any window or log exists.
+    /// </summary>
+    internal static string? DirectoryFrom(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return null;
+        try
+        {
+            return Path.TrimEndingDirectorySeparator(Path.GetFullPath(value.Trim()));
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return null;
+        }
+    }
 
     public string Directory { get; }
+
+    /// <summary>
+    /// Largest bundle file <see cref="ReadBundle"/> reads. The preset gallery's limit (SharedPresetRules:
+    /// 256 KiB, 20 presets, 1 profile) is for one shared preset; a bundle here is a whole library export,
+    /// built-in presets and donuts included, so it gets its own limits, still bounded so a hostile or
+    /// accidental huge file is refused before it is parsed into memory.
+    /// </summary>
+    public const int MaxImportBundleBytes = 16 * 1024 * 1024;
+
+    /// <summary>Most presets one imported bundle holds; a full library is two orders of magnitude below this.</summary>
+    public const int MaxImportPresets = 2000;
+
+    /// <summary>Most toolbar profiles (donuts) one imported bundle holds.</summary>
+    public const int MaxImportProfiles = 500;
+
+    /// <summary>Timestamped ".broken" copies kept per data file, beside the plain ".broken" latest one.</summary>
+    private const int MaxBrokenCopies = 3;
 
     public AppSettings Settings { get; private set; } = new();
     public List<Preset> Presets { get; private set; } = BuiltInData.CreatePresets();
@@ -89,6 +123,11 @@ public sealed class UserDataStore
         Presets = Read(PresetsPath, FileeJsonContext.Default.ListPreset) ?? BuiltInData.CreatePresets();
         Profiles = Read(ProfilesPath, FileeJsonContext.Default.ListToolbarProfile) ?? BuiltInData.CreateProfiles();
         History = Read(HistoryPath, FileeJsonContext.Default.ListHistoryEntry) ?? [];
+        // History keeps no ".bak" (see WriteHistory): one left by an older version still holds entries the
+        // user may have cleared. It goes once history.json itself is readable (or absent); a corrupt
+        // history.json still needs it for the recovery in Read, and the next history write deletes it then.
+        if (HistoryFileReadable())
+            DeleteHistoryBackup();
 
         var schema = Settings.SchemaVersion;
         SettingsMigrations.Apply(Settings);
@@ -196,7 +235,7 @@ public sealed class UserDataStore
             if (History.Count > limit)
                 History.RemoveRange(limit, History.Count - limit);
         }
-        Write(HistoryPath, History, FileeJsonContext.Default.ListHistoryEntry);
+        WriteHistory();
         HistoryChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -206,7 +245,7 @@ public sealed class UserDataStore
     /// </summary>
     public void SaveHistory(bool notify = true)
     {
-        Write(HistoryPath, History, FileeJsonContext.Default.ListHistoryEntry);
+        WriteHistory();
         if (notify)
             HistoryChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -215,7 +254,7 @@ public sealed class UserDataStore
     {
         lock (_saveLock)
             History.Clear();
-        Write(HistoryPath, History, FileeJsonContext.Default.ListHistoryEntry);
+        WriteHistory();
         HistoryChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -231,9 +270,45 @@ public sealed class UserDataStore
             removed = History.Remove(entry);
         if (!removed)
             return false;
-        Write(HistoryPath, History, FileeJsonContext.Default.ListHistoryEntry);
+        WriteHistory();
         HistoryChanged?.Invoke(this, EventArgs.Empty);
         return true;
+    }
+
+    /// <summary>
+    /// Writes history.json without the last-good ".bak" every other data file keeps, and deletes a ".bak"
+    /// an older version left: a backup of the history would keep entries the user cleared or removed.
+    /// Losing the backup only means a corrupt history.json falls back to empty, which is the safe side.
+    /// </summary>
+    private void WriteHistory()
+    {
+        Write(HistoryPath, History, FileeJsonContext.Default.ListHistoryEntry, keepBackup: false);
+        DeleteHistoryBackup();
+    }
+
+    private void DeleteHistoryBackup()
+    {
+        try { File.Delete(HistoryPath + ".bak"); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _log.LogWarning(ex, "Could not delete the old history backup {Path}", HistoryPath + ".bak");
+        }
+    }
+
+    /// <summary>Whether history.json is absent or still parses, so its ".bak" is no longer needed for recovery.</summary>
+    private bool HistoryFileReadable()
+    {
+        if (!File.Exists(HistoryPath))
+            return true;
+        try
+        {
+            using var stream = File.OpenRead(HistoryPath);
+            return JsonSerializer.Deserialize(stream, FileeJsonContext.Default.ListHistoryEntry) is not null;
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or NotSupportedException)
+        {
+            return false;
+        }
     }
 
     /// <summary>Replaces presets and profiles with factory defaults.</summary>
@@ -329,15 +404,47 @@ public sealed class UserDataStore
             Presets = library ? Presets.Select(p => p.ForSharing()).ToList() : [],
             Profiles = library ? Profiles : [],
             Settings = parts.HasFlag(BundleParts.Settings) ? BundleSettings.From(Settings) : null,
-        }, FileeJsonContext.Default.PresetBundle);
+        }, FileeJsonContext.Default.PresetBundle, keepBackup: false); // the user's folder: no .bak beside an export
     }
 
-    /// <summary>Reads a bundle file without importing it, to see which parts it has (<see cref="PartsOf"/>).</summary>
+    /// <summary>
+    /// Reads a bundle file without importing it, to see which parts it has (<see cref="PartsOf"/>). The file
+    /// is bounded (<see cref="MaxImportBundleBytes"/>, <see cref="MaxImportPresets"/>,
+    /// <see cref="MaxImportProfiles"/>): a bundle is a file someone handed over, so it is refused whole
+    /// when it is larger than any library export, before anything in it is trusted.
+    /// </summary>
+    /// <exception cref="InvalidDataException">The bundle is empty, oversized, or holds null entries.</exception>
     public static PresetBundle ReadBundle(string path)
     {
         using var stream = File.OpenRead(path);
-        return JsonSerializer.Deserialize(stream, FileeJsonContext.Default.PresetBundle)
-               ?? throw new InvalidDataException("Empty preset bundle.");
+        if (stream.Length > MaxImportBundleBytes)
+            throw new InvalidDataException(
+                $"Preset bundle is {stream.Length:N0} bytes; at most {MaxImportBundleBytes:N0} are imported.");
+        // Read with the same bound, so a file that grows (or lies about its length) is still refused
+        // instead of being parsed into memory whole.
+        using var buffer = new MemoryStream();
+        var chunk = new byte[81920];
+        int read;
+        while ((read = stream.Read(chunk, 0, chunk.Length)) > 0)
+        {
+            if (buffer.Length + read > MaxImportBundleBytes)
+                throw new InvalidDataException(
+                    $"Preset bundle is larger than {MaxImportBundleBytes:N0} bytes; it is not imported.");
+            buffer.Write(chunk, 0, read);
+        }
+        var bundle = JsonSerializer.Deserialize(buffer.ToArray(), FileeJsonContext.Default.PresetBundle)
+                     ?? throw new InvalidDataException("Empty preset bundle.");
+        bundle.Presets ??= [];
+        bundle.Profiles ??= [];
+        if (bundle.Presets.Count > MaxImportPresets)
+            throw new InvalidDataException(
+                $"Preset bundle holds {bundle.Presets.Count:N0} presets; at most {MaxImportPresets:N0} are imported.");
+        if (bundle.Profiles.Count > MaxImportProfiles)
+            throw new InvalidDataException(
+                $"Preset bundle holds {bundle.Profiles.Count:N0} toolbar profiles; at most {MaxImportProfiles:N0} are imported.");
+        if (bundle.Presets.Any(preset => preset is null) || bundle.Profiles.Any(profile => profile is null))
+            throw new InvalidDataException("Preset bundle holds an empty preset or toolbar profile.");
+        return bundle;
     }
 
     /// <summary>The parts <paramref name="bundle"/> has: presets or toolbars, and app settings.</summary>
@@ -347,14 +454,17 @@ public sealed class UserDataStore
 
     /// <summary>
     /// Imports the presets and toolbars of a bundle (the app settings it may carry are not read). Items with an
-    /// existing id are replaced, new ones added.
+    /// existing id are replaced, new ones added, except a preset whose id is a built-in's: that one arrives
+    /// as a copy under a new id ("to-png-imported"), so a bundle never silently redefines a built-in preset
+    /// a donut already points at. Destructive output choices are stripped on the way in
+    /// (<see cref="SanitizeImportedPreset"/>).
     /// </summary>
     /// <returns>Number of imported presets + profiles.</returns>
     public int Import(string path) => Import(path, BundleParts.Library).Items;
 
     /// <summary>
-    /// Imports the chosen <paramref name="parts"/> of a bundle. Presets and toolbars: items with an existing id are
-    /// replaced, new ones added. App settings: the theme, donut look, shortcuts, language, engine priority and
+    /// Imports the chosen <paramref name="parts"/> of a bundle. Presets and toolbars: as <see cref="Import(string)"/>.
+    /// App settings: the theme, donut look, shortcuts, language, engine priority and
     /// turned-off fields replace the ones here, the excluded apps are added to them.
     /// </summary>
     /// <exception cref="SettingsFromNewerFileeException">The settings are from a newer Filee; nothing was changed.</exception>
@@ -379,23 +489,81 @@ public sealed class UserDataStore
 
     private int ImportLibrary(PresetBundle bundle)
     {
+        // A bundle is a file someone handed over, not this PC's own library file: nothing in it may point a
+        // preset at a folder of the sender's, overwrite or move the user's files, carry a password, or
+        // redefine a built-in preset. The gallery's allow-list (SharedPresetRules) is stricter still, but
+        // it only fits one shared preset; this is the minimum every bundle import gets.
+        var builtInIds = BuiltInData.CreatePresets().Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
+        var takenIds = Presets.Select(p => p.Id)
+            .Concat(bundle.Presets.Select(p => p.Id))
+            .Concat(builtInIds)
+            .ToHashSet(StringComparer.Ordinal);
+
+        // One entry per id, the last one in the bundle, as replacing on import always behaved.
+        var presets = new List<Preset>();
+        var remapped = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var preset in bundle.Presets)
         {
-            // A path to a picture in someone else's bundle is not one of ours to open (a network share, say).
-            preset.Image.ForgetBackdropPictures();
-            // Sending originals to the Recycle Bin / Trash is on only where this user ticked it on this PC (#1387).
-            preset.Output.TrashOriginalAfterConvert = false;
+            SanitizeImportedPreset(preset);
+            if (string.IsNullOrWhiteSpace(preset.Id))
+                preset.Id = UniqueImportedId(Preset.NewId(), takenIds);
+            else if (builtInIds.Contains(preset.Id))
+            {
+                // Never replace a built-in: the imported preset arrives as a copy, and references to it
+                // inside the bundle (a group's slices, a donut's slots) are pointed at the copy below.
+                var copyId = UniqueImportedId(preset.Id + "-imported", takenIds);
+                remapped[preset.Id] = copyId;
+                preset.Id = copyId;
+            }
+            presets.RemoveAll(p => p.Id == preset.Id);
+            presets.Add(preset);
+        }
+        foreach (var preset in presets)
+        {
             Presets.RemoveAll(p => p.Id == preset.Id);
             Presets.Add(preset);
         }
+
+        var profiles = new List<ToolbarProfile>();
+        foreach (var profile in bundle.Profiles)
+        {
+            profile.PresetIds ??= [];
+            profile.Extensions = (profile.Extensions ?? [])
+                .Where(extension => !string.IsNullOrWhiteSpace(extension)).ToList();
+            if (string.IsNullOrWhiteSpace(profile.Id))
+                profile.Id = UniqueImportedId(Preset.NewId(), takenIds);
+            profiles.RemoveAll(p => p.Id == profile.Id);
+            profiles.Add(profile);
+        }
+
+        // Which back faces the bundle itself carries, before defaults are added below: only those are
+        // bundle references that follow a remapped built-in to its copy. A default back face added by
+        // AddBackFaces points at the built-in presets themselves, as on loading, and stays that way.
+        var explicitBackFaces = profiles.Where(p => p.BackPresetIds is not null).ToHashSet();
         // A bundle from a Filee before back faces has none: a built-in donut gets its default one, as on loading.
-        SettingsMigrations.AddBackFaces(Presets, bundle.Profiles);
+        SettingsMigrations.AddBackFaces(Presets, profiles);
         // A bundle from a Filee before editable slides keeps its picture slides, as a library does on loading.
         if (bundle.SettingsSchema is null or < SettingsMigrations.EditableSlidesSchema)
-            SettingsMigrations.KeepPictureSlides(bundle.Presets);
+            SettingsMigrations.KeepPictureSlides(presets);
+
+        // References inside the bundle follow a remapped built-in to its copy; a reference to a built-in
+        // the bundle does not carry keeps pointing at the built-in itself.
+        string Map(string id) => remapped.GetValueOrDefault(id, id);
+        foreach (var preset in presets)
+            preset.SubPresetIds = preset.SubPresetIds
+                .Where(id => !string.IsNullOrWhiteSpace(id)).Select(Map).ToList();
+        foreach (var profile in profiles)
+        {
+            profile.PresetIds = profile.PresetIds
+                .Where(id => !string.IsNullOrWhiteSpace(id)).Select(Map).ToList();
+            if (profile.BackPresetIds is not null && explicitBackFaces.Contains(profile))
+                profile.BackPresetIds = profile.BackPresetIds
+                    .Where(id => !string.IsNullOrWhiteSpace(id)).Select(Map).ToList();
+        }
+
         // Mixed-selection profiles stay mixed: several may exist, and the catch-all is the first one with nothing
         // checked, so an imported one added at the end never replaces ours.
-        foreach (var profile in bundle.Profiles)
+        foreach (var profile in profiles)
         {
             Profiles.RemoveAll(p => p.Id == profile.Id);
             Profiles.Add(profile);
@@ -403,7 +571,65 @@ public sealed class UserDataStore
         // Verto: an old Filee bundle still carries the out-of-scope built-ins; they don't come back.
         SettingsMigrations.PruneOutOfScope(Presets, Profiles);
         SaveLibrary();
-        return bundle.Presets.Count + bundle.Profiles.Count;
+        return presets.Count + profiles.Count;
+    }
+
+    /// <summary>
+    /// Strips what an imported preset must never bring with it: a folder on the sender's computer, a
+    /// choice that overwrites, replaces, moves or trashes the user's files, a PDF password, and a claim
+    /// to come from the preset gallery. The preset itself, its format and its ordinary options, stays.
+    /// The user can tick any of these back on in the editor, on this PC, knowingly.
+    /// </summary>
+    private static void SanitizeImportedPreset(Preset preset)
+    {
+        // Nulls a hand-written bundle can carry where the model expects an object.
+        preset.Image ??= new ImageOptions();
+        preset.Pdf ??= new PdfOptions();
+        preset.Output ??= new OutputRule();
+        preset.SubPresetIds ??= [];
+        preset.Name ??= "";
+        preset.TargetFormat ??= "";
+
+        // A path to a picture in someone else's bundle is not one of ours to open (a network share, say).
+        preset.Image.ForgetBackdropPictures();
+        // Set by the app when a preset is installed from the gallery; a bundle cannot claim that origin.
+        preset.Gallery = null;
+        // A password is never imported; PasswordLeftOut records that one was taken out.
+        preset.Pdf.Password ??= "";
+        if (preset.Pdf.Password.Length > 0)
+        {
+            preset.Pdf.Password = "";
+            preset.Pdf.PasswordLeftOut = true;
+        }
+
+        var output = preset.Output;
+        // Sending originals to the Recycle Bin / Trash is on only where this user ticked it on this PC (#1387);
+        // replacing the original, moving instead of copying, and overwriting an existing file are the same kind.
+        output.TrashOriginalAfterConvert = false;
+        output.ReplaceOriginal = false;
+        output.MoveInsteadOfCopy = false;
+        if (output.Conflict == ConflictPolicy.Overwrite)
+            output.Conflict = ConflictPolicy.Rename;
+        // No folder of the sender's, and no silent destination of this PC's either (the browser save
+        // folder): a conversion saves next to its source, and Copy to folder has no destination until
+        // the user picks one, which is what an empty CustomFolder already means.
+        output.CustomFolder = "";
+        output.KeepFoldersFrom = "";
+        output.BrowserSaveFolder = false;
+        if (!preset.IsCopyToFolder && output.Location == OutputLocation.CustomFolder)
+            output.Location = OutputLocation.SameFolder;
+        output.SubfolderName ??= "converted";
+        output.FileNamePattern ??= "{name}";
+        output.Renames ??= [];
+    }
+
+    /// <summary><paramref name="wanted"/>, or the first free "wanted-2", "wanted-3", ...; the result is taken.</summary>
+    private static string UniqueImportedId(string wanted, HashSet<string> takenIds)
+    {
+        var candidate = wanted;
+        for (var n = 2; !takenIds.Add(candidate); n++)
+            candidate = $"{wanted}-{n}";
+        return candidate;
     }
 
     /// <summary>
@@ -467,26 +693,126 @@ public sealed class UserDataStore
         }
         catch (Exception ex) when (ex is JsonException or IOException or NotSupportedException)
         {
-            // Keep the broken file for inspection and continue with defaults.
-            _log.LogWarning(ex, "Could not read {Path}; using defaults", path);
+            // Keep the broken file for inspection: a timestamped copy that a later failure never overwrites,
+            // plus the plain ".broken" name as the latest one. Then the last good backup (.bak, written by
+            // Write) is tried before giving up to defaults, so one corrupt save does not reset everything.
+            _log.LogWarning(ex, "Could not read {Path}", path);
             try
             {
+                var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss-fff", System.Globalization.CultureInfo.InvariantCulture);
+                File.Copy(path, $"{path}.broken-{stamp}-{Environment.ProcessId}", overwrite: false);
                 File.Copy(path, path + ".broken", overwrite: true);
+                PruneBrokenCopies(path);
             }
-            catch (IOException) { }
+            catch (Exception copyFailure) when (copyFailure is IOException or UnauthorizedAccessException) { }
+            return ReadBackup(path, type);
+        }
+    }
+
+    /// <summary>
+    /// Keeps only the newest <see cref="MaxBrokenCopies"/> timestamped ".broken" copies of
+    /// <paramref name="path"/> (the plain ".broken" latest one stays): a file that breaks on every start
+    /// must not leave an unbounded trail of copies of the user's data behind. Best effort, like the copy.
+    /// </summary>
+    private static void PruneBrokenCopies(string path)
+    {
+        try
+        {
+            var folder = Path.GetDirectoryName(path);
+            if (string.IsNullOrEmpty(folder))
+                return;
+            // The timestamp in the name sorts chronologically, so the newest names come first.
+            var copies = System.IO.Directory.GetFiles(folder, Path.GetFileName(path) + ".broken-*");
+            foreach (var old in copies
+                         .OrderByDescending(copy => Path.GetFileName(copy), StringComparer.Ordinal)
+                         .Skip(MaxBrokenCopies))
+                File.Delete(old);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    /// <summary>The last good copy <see cref="Write{T}"/> kept beside <paramref name="path"/>, or null.</summary>
+    private T? ReadBackup<T>(string path, JsonTypeInfo<T> type) where T : class
+    {
+        var backup = path + ".bak";
+        if (!File.Exists(backup))
+            return null;
+        try
+        {
+            using var stream = File.OpenRead(backup);
+            var value = JsonSerializer.Deserialize(stream, type);
+            if (value is not null)
+                _log.LogWarning("Recovered {Path} from its last good backup", path);
+            return value;
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or NotSupportedException)
+        {
+            _log.LogWarning(ex, "The backup of {Path} could not be read either; using defaults", path);
             return null;
         }
     }
 
-    private void Write<T>(string path, T value, JsonTypeInfo<T> type)
+    private void Write<T>(string path, T value, JsonTypeInfo<T> type, bool keepBackup = true) where T : class
     {
         lock (_saveLock)
         {
             System.IO.Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            var temp = path + ".tmp";
-            using (var stream = File.Create(temp))
-                JsonSerializer.Serialize(stream, value, type);
-            File.Move(temp, path, overwrite: true);
+            // Unique per process and per write: two Verto copies (or a copy and a test) saving at once must
+            // not share one temp file and rename each other's half-written settings into place.
+            var temp = $"{path}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    JsonSerializer.Serialize(stream, value, type);
+                    // On disk before the rename, so a power loss right after cannot leave the new name
+                    // pointing at unwritten (zeroed) content.
+                    stream.Flush(flushToDisk: true);
+                }
+                if (keepBackup) KeepLastGood(path, type);
+                File.Move(temp, path, overwrite: true);
+            }
+            finally
+            {
+                try { File.Delete(temp); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Copies the file currently at <paramref name="path"/> to <c>path + ".bak"</c> when it still parses:
+    /// the backup is always the last good version, and a corrupt current file never replaces it. Best
+    /// effort: failing to keep a backup must not fail the save itself.
+    /// </summary>
+    private void KeepLastGood<T>(string path, JsonTypeInfo<T> type) where T : class
+    {
+        if (!File.Exists(path))
+            return;
+        var backupTemp = $"{path}.{Environment.ProcessId}.{Guid.NewGuid():N}.bak.tmp";
+        try
+        {
+            using (var stream = File.OpenRead(path))
+            {
+                if (JsonSerializer.Deserialize(stream, type) is null)
+                    return;
+            }
+            using (var source = File.OpenRead(path))
+            using (var copy = new FileStream(backupTemp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                source.CopyTo(copy);
+                copy.Flush(flushToDisk: true);
+            }
+            File.Move(backupTemp, path + ".bak", overwrite: true);
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            _log.LogWarning(ex, "Could not keep a backup of {Path}", path);
+        }
+        finally
+        {
+            try { File.Delete(backupTemp); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
     }
 }
@@ -830,24 +1156,9 @@ internal static class SettingsMigrations
         // v41: PNG/JPEG download aliases learn the images donut; custom claims stay put.
         if (from < 41)
             changed |= LearnExtensions(profiles, out _, ["png_large", "jpg_large"]);
-        // v42: the print studio for XLSX → PDF (a tool), after "Crop" as in a new library, and first on the back of the
-        //      spreadsheets donut when it has room and the user hasn't put it on either face.
-        if (from < 42)
-        {
-            const string id = "tool-sheet-studio";
-            if (presets.All(p => p.Id != id))
-            {
-                var at = presets.FindIndex(p => p.Id == "tool-crop");
-                presets.Insert(at < 0 ? presets.Count : at + 1, BuiltInData.CreateAllPresets().Single(p => p.Id == id));
-                changed = true;
-            }
-            if (profiles.FirstOrDefault(p => p.Id == "spreadsheets") is { BackPresetIds: { } back } spreadsheets
-                && !back.Contains(id) && !spreadsheets.PresetIds.Contains(id) && back.Count < ToolbarProfile.MaxSlices)
-            {
-                back.Insert(0, id);
-                changed = true;
-            }
-        }
+        // v42: the print studio for XLSX → PDF. Removed in Verto (no spreadsheet renderer, schema 145
+        // prunes it), so the step is empty: a library saved before 42 must not crash looking for a
+        // built-in that no longer exists, and must not gain the orphan preset or its donut slice.
         // v43: FITS astronomy pictures (.fits, .fts) learn the images donut; custom claims stay put. (Schema 43 may be
         //      renumbered if another change takes it first.)
         if (from < 43)
@@ -1116,6 +1427,10 @@ internal static class SettingsMigrations
                 changed = true;
             }
         }
+        // v145 (Verto): "Sheet Studio" (no spreadsheet renderer) and "PDF/A" (no PDF archiver) leave
+        // the library, with their donut slices; a copy the user renamed stays, like the v143 prune.
+        if (from < 145)
+            changed |= PruneOutOfScope(presets, profiles);
         return changed;
     }
 

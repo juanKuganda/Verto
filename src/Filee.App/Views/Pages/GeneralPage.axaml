@@ -176,6 +176,8 @@
           </StackPanel>
           <TextBlock Classes="caption" Foreground="{DynamicResource WarningBrush}" TextWrapping="Wrap" Text="{DynamicResource general.proxy_invalid}"
                      IsVisible="{Binding ProxyInvalid}" Margin="0,-6,0,0" />
+          <TextBlock Classes="caption" Foreground="{DynamicResource WarningBrush}" TextWrapping="Wrap" Text="{DynamicResource general.proxy_password_warning}"
+                     IsVisible="{Binding ProxyHasPassword}" Margin="0,-6,0,0" />
           <TextBlock Classes="caption" TextWrapping="Wrap" Text="{DynamicResource general.proxy_hint}" />
         </StackPanel>
       </Border>
@@ -191,7 +193,8 @@
           </StackPanel>
           <!-- The count wraps beside the button, so a long translation still fits the half-width card. -->
           <DockPanel>
-            <Button DockPanel.Dock="Left" Classes="danger" Content="{DynamicResource general.clear_history}" Command="{Binding ClearHistoryCommand}" Margin="0,0,10,0" />
+            <Button DockPanel.Dock="Left" Classes="danger" Content="{DynamicResource general.clear_history}"
+                    Click="OnClearHistory" IsEnabled="{Binding HasHistory}" Margin="0,0,10,0" />
             <TextBlock Classes="muted" VerticalAlignment="Center" TextWrapping="Wrap" Text="{Binding HistoryText}" />
           </DockPanel>
         </StackPanel>

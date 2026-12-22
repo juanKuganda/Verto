@@ -17,6 +17,77 @@ public sealed class ProcessRunnerOutputTests : IDisposable
     public void Dispose() => Directory.Delete(_root, recursive: true);
 
     [Fact]
+    public void Captured_output_keeps_only_a_bounded_tail()
+    {
+        var buffer = new ProcessRunner.TailBuffer();
+        buffer.AppendLine("first");
+        for (var i = 0; i < 100; i++)
+            buffer.AppendLine(new string('x', 100_000));
+        buffer.AppendLine("last");
+
+        var text = buffer.ToString();
+        Assert.True(text.Length <= ProcessRunner.TailBuffer.MaxChars + 100, $"{text.Length} chars kept");
+        Assert.Contains("output truncated", text);
+        Assert.DoesNotContain("first", text);
+        Assert.EndsWith("last" + Environment.NewLine, text);
+    }
+
+    [Fact]
+    public void A_single_huge_line_keeps_only_its_tail()
+    {
+        var buffer = new ProcessRunner.TailBuffer();
+        buffer.AppendLine(new string('y', ProcessRunner.TailBuffer.MaxChars + 5000) + "end");
+
+        var text = buffer.ToString();
+        Assert.True(text.Length <= ProcessRunner.TailBuffer.MaxChars + 100, $"{text.Length} chars kept");
+        Assert.EndsWith("end", text);
+    }
+
+    [Fact]
+    public void The_engine_environment_is_an_allowlist_without_secrets()
+    {
+        var psi = new ProcessStartInfo("engine");
+        psi.Environment["PATH"] = "somewhere";
+        psi.Environment["TEMP"] = "temp";
+        psi.Environment["LC_ALL"] = "id_ID.UTF-8";
+        psi.Environment["FILEE_AI_API_KEY"] = "secret";
+        psi.Environment["SOME_TOKEN"] = "secret";
+        psi.Environment["HTTPS_PROXY"] = "http://user:pass@proxy.example:7890";
+
+        ProcessRunner.ApplyEnvironment(psi, new Dictionary<string, string> { ["GS_OPTIONS"] = "" });
+
+        Assert.Equal("somewhere", psi.Environment["PATH"]);
+        Assert.Equal("temp", psi.Environment["TEMP"]);
+        Assert.Equal("id_ID.UTF-8", psi.Environment["LC_ALL"]);
+        Assert.Equal("", psi.Environment["GS_OPTIONS"]); // a caller's explicit variable still gets through
+        Assert.False(psi.Environment.ContainsKey("FILEE_AI_API_KEY"));
+        Assert.False(psi.Environment.ContainsKey("SOME_TOKEN"));
+        Assert.False(psi.Environment.ContainsKey("HTTPS_PROXY"));
+    }
+
+    [Fact]
+    public async Task A_started_program_does_not_inherit_secret_environment_variables()
+    {
+        const string name = "VERTO_TEST_SECRET";
+        Environment.SetEnvironmentVariable(name, "hunter2");
+        try
+        {
+            var (program, arguments) = OperatingSystem.IsWindows()
+                ? (Cmd, new[] { "/c", "echo [%VERTO_TEST_SECRET%] [%PATH%]" })
+                : ("/bin/sh", ["-c", "echo [$VERTO_TEST_SECRET] [$PATH]"]);
+            var result = await ProcessRunner.RunAsync(program, arguments, TimeSpan.FromMinutes(1),
+                TestContext.Current.CancellationToken);
+
+            Assert.DoesNotContain("hunter2", result.StandardOutput);
+            Assert.DoesNotContain("[] []", result.StandardOutput); // PATH still reaches it
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(name, null);
+        }
+    }
+
+    [Fact]
     public async Task A_program_over_its_memory_limit_doesnt_get_to_finish()
     {
         // 1.5 GB, a little at a time, as a program that fills its memory does. On Windows it can't allocate the rest,

@@ -123,13 +123,20 @@ public class DocumentPicturePathTests(EngineFixture fx) : IClassFixture<EngineFi
     }
 
     [Fact]
-    public async Task Markdown_to_epub_embeds_only_pictures_from_its_folder()
+    public async Task Markdown_to_epub_is_out_of_scope_and_writes_nothing()
     {
+        // Verto removed the e-book converter, so Markdown → EPUB has no route at all: nothing
+        // is written, and no picture from outside the folder can leak into a book. The picture
+        // rule itself is covered by the DOCX and HWPX tests above.
         var folders = Make();
         var md = Path.Combine(folders.Inbox, "book.md");
         await File.WriteAllTextAsync(md, Markdown(folders), TestContext.Current.CancellationToken);
 
-        AssertOnlyTheInsidePicture(await ConvertAsync(md, "epub"), "OEBPS/images/");
+        Assert.Null(fx.Catalog.CreatePlanner().Plan("md", "epub"));
+        var job = await fx.ConvertAsync([md], new Preset { TargetFormat = "epub" });
+        Assert.Equal(JobState.Failed, job.State);
+        Assert.Empty(job.Outputs);
+        Assert.Equal("error.no_route", Assert.Single(job.Files).ErrorKey);
     }
 
     [Fact]

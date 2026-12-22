@@ -30,16 +30,47 @@ internal static class ArchiveSafety
         "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
     };
 
-    /// <summary>True if an entry path is absolute, starts with a drive, or climbs out of the target with "..".</summary>
+    /// <summary>
+    /// True if an entry path is absolute, starts with a drive, climbs out of the target with "..", or carries
+    /// a colon in any segment (an NTFS alternate data stream, "file.txt:stream", or a drive-relative name).
+    /// Windows strips trailing dots and spaces from a segment, so ".. ", "..." and ".. ." climb exactly
+    /// like ".." there and are refused too, as is a segment of only dots and spaces.
+    /// </summary>
     public static bool IsUnsafePath(string entryPath)
     {
         if (entryPath.Length == 0)
             return false;
         if (entryPath[0] is '/' or '\\')
             return true;
-        if (entryPath.Length >= 2 && entryPath[1] == ':' && char.IsAsciiLetter(entryPath[0]))
+        return entryPath.Split('/', '\\').Any(IsUnsafeSegment);
+    }
+
+    private static bool IsUnsafeSegment(string part)
+    {
+        if (part.Contains(':'))
+            return true; // ADS or drive-relative: never a plain file name on Windows
+        var trimmed = part.TrimEnd('.', ' ');
+        if (trimmed == "..")
             return true;
-        return entryPath.Split('/', '\\').Any(part => part == "..");
+        // Only dots and spaces, at least two dots: Windows normalizes it away or to the parent folder.
+        return trimmed.Length == 0 && part.Count(c => c == '.') >= 2;
+    }
+
+    /// <summary>
+    /// The total of the stated entry sizes, saturating at <see cref="long.MaxValue"/> instead of wrapping:
+    /// a listing whose sizes add past the limit (or state a negative size) is treated as impossibly large,
+    /// so <see cref="EnsureRoom"/> refuses it rather than waving a wrapped small total through.
+    /// </summary>
+    internal static long TotalSize(IEnumerable<long> sizes)
+    {
+        long total = 0;
+        foreach (var size in sizes)
+        {
+            if (size < 0 || total > long.MaxValue - size)
+                return long.MaxValue;
+            total += size;
+        }
+        return total;
     }
 
     /// <summary>True if an entry path has more than <see cref="MaxPathDepth"/> names (folders and the file).</summary>
@@ -72,7 +103,7 @@ internal static class ArchiveSafety
             if (IsTooDeep(entry.Path) || entry.HardLink is { Length: > 0 } target && IsTooDeep(target))
                 throw TooDeep(archiveName);
         }
-        EnsureRoom(entries.Where(e => !e.IsFolder).Sum(e => e.Size), targetDirectory, archiveName);
+        EnsureRoom(TotalSize(entries.Where(e => !e.IsFolder).Select(e => e.Size)), targetDirectory, archiveName);
     }
 
     /// <summary>
@@ -81,6 +112,8 @@ internal static class ArchiveSafety
     /// </summary>
     public static void EnsureRoom(long bytes, string directory, string archiveName)
     {
+        if (bytes < 0)
+            throw new InvalidDataException($"{archiveName} states a negative unpacked size; Verto does not unpack it.");
         if (FreeSpace(directory) is not (var root, var free))
             return; // network shares have no DriveInfo; the write itself fails if space runs out
         if (bytes > free - Reserve)

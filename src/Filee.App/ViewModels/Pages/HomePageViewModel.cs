@@ -255,6 +255,9 @@ public sealed partial class HomePageViewModel : ObservableObject, IDisposable
     private void OnHistoryChanged(object? sender, EventArgs e) => Dispatcher.UIThread.Post(() =>
     {
         Reload();
+        // Cleared from Settings too: once no history is left, its thumbnails go with it.
+        if (_store.History.Count == 0)
+            HistoryThumbnails.ClearCache();
     });
 
     public void Dispose()
@@ -404,7 +407,9 @@ public sealed partial class HomePageViewModel : ObservableObject, IDisposable
     partial void OnSearchChanged(string value) => Reload();
 
     /// <summary>No history at all: no search box, and the hint that converted files show up here.</summary>
-    [ObservableProperty] private bool _isEmpty;
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(ClearHistoryCommand))]
+    private bool _isEmpty;
 
     /// <summary>A search that matches nothing.</summary>
     [ObservableProperty] private bool _noMatches;
@@ -471,11 +476,14 @@ public sealed partial class HomePageViewModel : ObservableObject, IDisposable
         bool Contains(string? text) => text?.Contains(query, StringComparison.CurrentCultureIgnoreCase) == true;
     }
 
-    [RelayCommand]
+    private bool CanClearHistory() => !IsEmpty;
+
+    [RelayCommand(CanExecute = nameof(CanClearHistory))]
     private void ClearHistory()
     {
         Search = "";
         _store.ClearHistory();
         Reload();
+        HistoryThumbnails.ClearCache();
     }
 }

@@ -13,6 +13,7 @@ namespace Filee.Platform.Windows;
 public sealed class WindowsPlatformServices : IPlatformServices
 {
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    private const string StartupApprovedRunKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
     private const string ContextMenuKey = PortableIntegration.VerbKey;
     private const string CleanMenuKey = PortableIntegration.CleanVerbKey;
     private const string AppName = "Verto";
@@ -270,6 +271,35 @@ public sealed class WindowsPlatformServices : IPlatformServices
     public bool PrefersReducedMotion =>
         NativeMethods.SystemParametersInfo(NativeMethods.SPI_GETCLIENTAREAANIMATION, 0, out var enabled, 0) && !enabled;
 
+    /// <summary>
+    /// Whether Windows will start Verto at sign-in: a Run entry for this executable that Task Manager has not
+    /// switched off under StartupApproved. A Run entry pointing elsewhere is another copy's, so it says nothing
+    /// about this one (null, the setting stands); no entry at all means off.
+    /// </summary>
+    public bool? StartsWithSystem()
+    {
+        var executable = Environment.ProcessPath;
+        using var run = Registry.CurrentUser.OpenSubKey(RunKey);
+        var command = run?.GetValue(AppName) as string;
+        if (command is null)
+            return false;
+        if (executable is not null && !PortableIntegration.CommandTargets(command, executable))
+            return null;
+        using var approved = Registry.CurrentUser.OpenSubKey(StartupApprovedRunKey);
+        return IsStartupApproved(approved?.GetValue(AppName));
+    }
+
+    /// <summary>
+    /// Task Manager's StartupApproved verdict: a binary value whose first byte is 0x03 means switched off there
+    /// (0x02 is on, followed by the time it was changed). No value means never touched there, so the Run entry
+    /// alone decides and counts as on.
+    /// </summary>
+    internal static bool IsStartupApproved(object? value) =>
+        value is not byte[] { Length: > 0 } bytes || bytes[0] != 0x03;
+
+    /// <summary>The StartupApproved value Task Manager writes for an entry switched on there.</summary>
+    internal static byte[] StartupApprovedOnValue() => [0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
     public void SetStartWithSystem(bool enabled, string executablePath)
     {
         using var key = Registry.CurrentUser.CreateSubKey(RunKey);
@@ -281,10 +311,17 @@ public sealed class WindowsPlatformServices : IPlatformServices
         if (!enabled)
         {
             key.DeleteValue(AppName, throwOnMissingValue: false);
+            // Clear Task Manager's verdict too, so switching back on later does not inherit a stale "off".
+            using var approvedOff = Registry.CurrentUser.CreateSubKey(StartupApprovedRunKey);
+            approvedOff.DeleteValue(AppName, throwOnMissingValue: false);
             return;
         }
         var command = $"\"{executablePath}\" --background";
         key.SetValue(AppName, command);
+        // A Run entry Task Manager switched off stays off until StartupApproved says on again: writing the Run
+        // entry alone would leave the switch looking on while Windows never starts Verto.
+        using (var approved = Registry.CurrentUser.CreateSubKey(StartupApprovedRunKey))
+            approved.SetValue(AppName, StartupApprovedOnValue(), RegistryValueKind.Binary);
         // Security software can take the entry away as soon as it is written (#450): read it back, so the switch
         // says so instead of looking on while Verto doesn't start.
         CheckStartupEntry(command, key.GetValue(AppName));

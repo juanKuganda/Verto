@@ -8,9 +8,23 @@
   %LocalAppData%\Programs\Verto, lalu mendaftarkan integrasi per-user:
     - shortcut Start Menu + Send To (Desktop hanya dengan -DesktopIcon)
     - verb klik kanan klasik HKCU\Software\Classes\*\shell\Verto
-      (muncul di "Show more options" Windows 11)
+      ("Konversi dengan Verto") dan ...\shell\VertoClean
+      ("Bersihkan dengan Verto", hanya untuk gambar dan PDF lewat
+      AppliesTo); keduanya muncul di "Show more options" Windows 11
     - entri uninstall HKCU\...\Uninstall\Verto (nama polos, BUKAN GUID
-      Filee asli, jadi tidak pernah menimpa entri Filee)
+      Filee asli, jadi tidak pernah menimpa entri Filee), dengan
+      DisplayVersion versi bundle (disuntikkan build/verto-build-
+      installer.ps1 ke salinan installer di bundle), Publisher
+      Juan Pablo Putra Kuganda, InstallDate, dan URLInfoAbout.
+      UninstallString memakai pwsh (PowerShell 7) bila ada di PATH,
+      kalau tidak Windows PowerShell 5.1; jalur -Remove dijaga
+      kompatibel 5.1 (tanpa -Encoding utf8NoBOM dan sintaks PS7 lain)
+      supaya uninstall dari Settings tetap jalan di PC tanpa pwsh.
+    - CLI tidak ditambahkan ke PATH. Path penuhnya
+      %LocalAppData%\Programs\Verto\cli\verto.cmd (shim ke
+      verto-cli.exe); yang mau perintah verto saja menambahkan folder
+      cli ke PATH user sendiri. Di akhir install, ukuran folder backup
+      dan perintah menghapusnya dicetak.
     - Run\Verto hanya dengan -Startup
     - menu tingkat atas Windows 11 hanya dengan -Win11Menu: mendaftarkan
       paket sparse unsigned Verto.ExplorerMenu (identitas baru, CLSID
@@ -48,7 +62,9 @@
       dari folder lama sedang berjalan (termasuk di tray). Skrip tidak
       pernah membunuh proses.
     - Payload diverifikasi dulu (file wajib ada, identitas Filee asli tidak
-      ada, SHA256SUMS.txt dicek bila disertakan).
+      ada, SHA256SUMS.txt dicek bila disertakan: baris berformat tak
+      dikenal, file hilang, hash beda, dan file ekstra di payload yang
+      tidak terdaftar semuanya menggagalkan pemasangan).
     - Payload disalin ke folder staging saudara, baru ditukar: folder lama
       diganti nama jadi Verto.backup-<timestamp> (tidak dihapus kecuali
       -DeleteBackupAfterSuccess), staging diganti nama jadi folder install.
@@ -87,8 +103,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $label = 'Konversi dengan Verto'
+$cleanLabel = 'Bersihkan dengan Verto'
 $packageName = 'Verto.ExplorerMenu'
 $verbKey = 'HKCU:\Software\Classes\*\shell\Verto'
+$cleanVerbKey = 'HKCU:\Software\Classes\*\shell\VertoClean'
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Verto'
 $sendTo = Join-Path ([Environment]::GetFolderPath('SendTo')) 'Verto.lnk'
@@ -107,6 +125,7 @@ $legacyLinks = @(
     (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Juanvert.lnk')
 )
 $script:legacyPackageHandled = $false
+$script:legacyBackupPath = $null
 $InstallDir = [IO.Path]::GetFullPath($InstallDir)
 $exe = Join-Path $InstallDir 'Verto.exe'
 
@@ -236,6 +255,7 @@ function Remove-LegacyJuanvert {
             else {
                 try {
                     Rename-Item -LiteralPath $legacyInstallDir -NewName (Split-Path $legacyBackup -Leaf) -ErrorAction Stop
+                    $script:legacyBackupPath = $legacyBackup
                     Write-Host "Migrasi, folder Juanvert lama disimpan sebagai backup (tidak dihapus): $legacyBackup"
                     Write-Host 'Rollback migrasi: tutup Verto, lepas integrasi Verto, ganti nama folder backup itu kembali jadi Juanvert, lalu jalankan verto-integrate lama/Juanvert dari sana. Data tidak ikut berpindah.'
                 }
@@ -261,7 +281,7 @@ function Register-Win11Package {
     }
     # Judul menu: DLL menyembunyikan entri bila file ini tidak ada.
     New-Item -ItemType Directory -Force -Path (Split-Path $titleFile) | Out-Null
-    Set-Content -LiteralPath $titleFile -Value $label -Encoding utf8NoBOM
+    [IO.File]::WriteAllText($titleFile, $label + "`r`n", [Text.UTF8Encoding]::new($false))
     $msix = Join-Path $InstallDir 'VertoExplorerMenu.msix'
     $script = Join-Path $env:TEMP ("verto-register-{0}.ps1" -f [guid]::NewGuid().ToString('N'))
     # Satu UAC untuk dua hal: daftar paket Verto, lalu lepas paket Juanvert
@@ -273,7 +293,7 @@ function Register-Win11Package {
         "try { Get-AppxPackage -Name 'Juanvert.ExplorerMenu' -AllUsers | Remove-AppxPackage -AllUsers -ErrorAction Stop } catch { Write-Warning 'Paket Juanvert.ExplorerMenu lama belum terlepas.' }"
     )
     $body = ($bodyLines -join "`r`n") + "`r`n"
-    Set-Content -LiteralPath $script -Value $body -Encoding utf8NoBOM
+    [IO.File]::WriteAllText($script, $body, [Text.UTF8Encoding]::new($false))
     try {
         Write-Host 'Mendaftarkan menu Windows 11 (satu prompt UAC; paket unsigned dipasang Windows untuk semua user)...'
         $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
@@ -306,6 +326,8 @@ if ($Remove) {
     Remove-Win11Package
     $command = (Get-ItemProperty -LiteralPath "$verbKey\command" -ErrorAction SilentlyContinue).'(default)'
     if ($command -match 'Verto\.exe') { Remove-Item -LiteralPath $verbKey -Recurse -Force; Write-Host "Dihapus: $verbKey" }
+    $cleanCommand = (Get-ItemProperty -LiteralPath "$cleanVerbKey\command" -ErrorAction SilentlyContinue).'(default)'
+    if ($cleanCommand -match 'Verto\.exe') { Remove-Item -LiteralPath $cleanVerbKey -Recurse -Force; Write-Host "Dihapus: $cleanVerbKey" }
     $runValue = (Get-ItemProperty -LiteralPath $runKey -Name 'Verto' -ErrorAction SilentlyContinue).Verto
     if ($runValue -match 'Verto\.exe') { Remove-ItemProperty -LiteralPath $runKey -Name 'Verto'; Write-Host 'Dihapus: Run\Verto' }
     foreach ($link in @($sendTo, $startMenu, $desktop)) {
@@ -359,11 +381,18 @@ if ($sumsPath) {
     # keluar bundle (..) ditolak.
     $sumsRoot = Split-Path $sumsPath
     $checked = 0
+    $listed = @{}
     foreach ($line in Get-Content -LiteralPath $sumsPath) {
-        if ($line -notmatch '^([0-9a-fA-F]{64})\s+\*?(.+)$') { continue }
+        if ($line -match '^\s*$') { continue }
+        if ($line -notmatch '^([0-9a-fA-F]{64})\s+\*?(.+)$') {
+            throw "SHA256SUMS berisi baris yang tidak dikenal formatnya: '$line'. Berhenti; bundle ini tidak bisa diverifikasi."
+        }
         $expected = $Matches[1].ToLowerInvariant()
         $relative = $Matches[2].Trim().Replace('/', '\')
-        if ($relative -match '(^|\\)\.\.(\\|$)') { throw "SHA256SUMS menyebut jalur di luar bundle: $relative. Berhenti." }
+        if ($relative -match '(^|\\)\.\.(\\|$)' -or [IO.Path]::IsPathRooted($relative)) { throw "SHA256SUMS menyebut jalur di luar bundle: $relative. Berhenti." }
+        $listedKey = $relative.ToLowerInvariant()
+        if ($listed.ContainsKey($listedKey)) { throw "SHA256SUMS menyebut file yang sama dua kali: $relative. Berhenti." }
+        $listed[$listedKey] = $true
         if ($relative.StartsWith('app\')) { $file = Join-Path $PayloadDir $relative.Substring(4) }
         elseif (Test-Path -LiteralPath (Join-Path $sumsRoot $relative)) { $file = Join-Path $sumsRoot $relative }
         else { $file = Join-Path $PayloadDir $relative }
@@ -372,7 +401,23 @@ if ($sumsPath) {
         if ($actual -ne $expected) { throw "SHA-256 tidak cocok untuk $relative. Payload rusak/berubah; jangan pasang." }
         $checked++
     }
-    Write-Host "SHA-256 terverifikasi: $checked file ($sumsPath)"
+    # File ekstra di payload yang tidak terdaftar = bundle diubah atau
+    # disisipi; tolak. Awalan jalur mengikuti letak SHA256SUMS.txt:
+    # di folder bundle, file payload terdaftar sebagai app/...; di
+    # dalam payload sendiri, tanpa awalan.
+    $payloadPrefix = ''
+    if (@($listed.Keys | Where-Object { $_.StartsWith('app\') }).Count -gt 0) { $payloadPrefix = 'app\' }
+    $extra = @()
+    foreach ($payloadFile in @(Get-ChildItem -LiteralPath $PayloadDir -Recurse -File)) {
+        if ($payloadFile.FullName -eq $sumsPath) { continue }
+        $payloadRelative = $payloadPrefix + $payloadFile.FullName.Substring($PayloadDir.Length + 1)
+        if (-not $listed.ContainsKey($payloadRelative.ToLowerInvariant())) { $extra += $payloadRelative }
+    }
+    if ($extra.Count -gt 0) {
+        throw ("Payload berisi $($extra.Count) file yang tidak terdaftar di SHA256SUMS.txt " +
+            "(mis. $($extra[0])). Bundle diubah atau disisipi; jangan pasang.")
+    }
+    Write-Host "SHA-256 terverifikasi: $checked file ($sumsPath), tidak ada file ekstra di payload"
 }
 else {
     Write-Warning 'SHA256SUMS.txt tidak disertakan; integritas payload tidak terverifikasi kriptografis.'
@@ -382,7 +427,7 @@ Assert-NotRunning
 if ($DryRun) {
     Write-Host "[DryRun] Payload : $PayloadDir"
     Write-Host "[DryRun] Tujuan  : $InstallDir (folder lama jadi .backup-<timestamp>, tidak dihapus)"
-    Write-Host "[DryRun] Integrasi: Start Menu, Send To, verb klasik Verto, entri uninstall HKCU$(if ($DesktopIcon) { ', Desktop' })$(if ($Startup) { ', Run\Verto' })"
+    Write-Host "[DryRun] Integrasi: Start Menu, Send To, verb klasik Verto + VertoClean, entri uninstall HKCU$(if ($DesktopIcon) { ', Desktop' })$(if ($Startup) { ', Run\Verto' })"
     Write-Host "[DryRun] Menu Windows 11: $(if ($Win11Menu) { 'daftar paket Verto.ExplorerMenu dan lepas paket Juanvert.ExplorerMenu lama (satu UAC)' } else { 'tidak didaftarkan; paket Juanvert lama dicoba dilepas per-user' })"
     $legacyFound = @()
     if (Test-Path -LiteralPath $legacyInstallDir) { $legacyFound += "folder $legacyInstallDir (jadi Juanvert.backup-<timestamp>, tidak dihapus)" }
@@ -436,24 +481,56 @@ Set-ItemProperty -LiteralPath $verbKey -Name 'MUIVerb' -Value $label
 Set-ItemProperty -LiteralPath $verbKey -Name 'Icon' -Value "`"$exe`",0"
 Set-ItemProperty -LiteralPath $verbKey -Name 'MultiSelectModel' -Value 'Player'
 Set-ItemProperty -LiteralPath "$verbKey\command" -Name '(default)' -Value "`"$exe`" --convert `"%1`""
+# Verb Clean di samping verb Convert, sama persis dengan yang ditulis
+# aplikasi sendiri (WindowsPlatformServices.SetCleanContextMenu):
+# AppliesTo hanya ekstensi gambar FormatRegistry (termasuk exe/dll,
+# yang dibaca sebagai ikonnya) dan PDF. Daftar ini salinan statis
+# CleanAppliesTo(); bila FormatRegistry berubah, ubah juga di sini
+# (aplikasi menulis ulang verb ini tiap integrasi diterapkan).
+$cleanExtensions = @(
+    'png', 'png_large', 'jpg', 'jpeg', 'jpe', 'jfif', 'jif', 'insp', 'jpg_large', 'webp',
+    'tiff', 'tif', 'bmp', 'dib', 'gif', 'ico', 'avif', 'heic', 'heif', 'hif',
+    'jxl', 'jp2', 'j2k', 'jpf', 'jpx', 'psd', 'psb', 'tga', 'icb', 'vda',
+    'vst', 'ppm', 'pgm', 'pbm', 'pnm', 'icns', 'apng', 'mng', 'qoi', 'dds',
+    'pcx', 'cur', 'ani', 'xpm', 'xbm', 'wbmp', 'pam', 'pfm', 'sgi', 'rgb',
+    'rgba', 'bw', 'ras', 'sun', 'miff', 'dcm', 'dicom', 'pcd', 'exr', 'hdr',
+    'fits', 'fts', 'hgt', 'cal', 'cals', 'jxr', 'wdp', 'hdp', 'xcf', 'kra',
+    'pdn', 'vtf', 'blp', 'lbm', 'ilbm', 'iff', 'livp', 'exe', 'dll', 'dng',
+    'cr2', 'cr3', 'crw', 'nef', 'nrw', 'arw', 'srf', 'sr2', 'orf', 'rw2',
+    'raf', 'pef', 'dcr', 'kdc', 'erf', 'mos', 'mrw', 'x3f', '3fr', 'fff',
+    'iiq', 'mef', 'rwl', 'srw', 'raw', 'pdf'
+)
+$cleanAppliesTo = ($cleanExtensions | ForEach-Object { "System.FileExtension:=.$_" }) -join ' OR '
+New-Item -Path "$cleanVerbKey\command" -Force | Out-Null
+Set-ItemProperty -LiteralPath $cleanVerbKey -Name 'MUIVerb' -Value $cleanLabel
+Set-ItemProperty -LiteralPath $cleanVerbKey -Name 'Icon' -Value "`"$exe`",0"
+Set-ItemProperty -LiteralPath $cleanVerbKey -Name 'MultiSelectModel' -Value 'Player'
+Set-ItemProperty -LiteralPath $cleanVerbKey -Name 'AppliesTo' -Value $cleanAppliesTo
+Set-ItemProperty -LiteralPath "$cleanVerbKey\command" -Name '(default)' -Value "`"$exe`" --clean `"%1`""
 New-Shortcut $sendTo '--convert'
 New-Shortcut $startMenu ''
 if ($DesktopIcon) { New-Shortcut $desktop '' }
 if ($Startup) { Set-ItemProperty -LiteralPath $runKey -Name 'Verto' -Value "`"$exe`" --background" }
 
 $sizeKb = [int](((Get-ChildItem -LiteralPath $InstallDir -Recurse -File | Measure-Object Length -Sum).Sum) / 1KB)
-$powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+# UninstallString: pwsh (PowerShell 7) bila ada, kalau tidak Windows
+# PowerShell 5.1 bawaan. Jalur -Remove dijaga kompatibel 5.1.
+$pwshCommand = Get-Command pwsh -ErrorAction SilentlyContinue
+$powershell = if ($pwshCommand) { $pwshCommand.Source }
+    else { Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe' }
 New-Item -Path $uninstallKey -Force | Out-Null
 Set-ItemProperty -LiteralPath $uninstallKey -Name 'DisplayName' -Value 'Verto'
 Set-ItemProperty -LiteralPath $uninstallKey -Name 'DisplayVersion' -Value $Version
-Set-ItemProperty -LiteralPath $uninstallKey -Name 'Publisher' -Value 'Verto'
+Set-ItemProperty -LiteralPath $uninstallKey -Name 'Publisher' -Value 'Juan Pablo Putra Kuganda'
+Set-ItemProperty -LiteralPath $uninstallKey -Name 'InstallDate' -Value (Get-Date -Format 'yyyyMMdd')
+Set-ItemProperty -LiteralPath $uninstallKey -Name 'URLInfoAbout' -Value 'https://github.com/juanKuganda/Verto'
 Set-ItemProperty -LiteralPath $uninstallKey -Name 'InstallLocation' -Value $InstallDir
 Set-ItemProperty -LiteralPath $uninstallKey -Name 'DisplayIcon' -Value "`"$exe`",0"
 Set-ItemProperty -LiteralPath $uninstallKey -Name 'UninstallString' -Value "`"$powershell`" -NoProfile -ExecutionPolicy Bypass -File `"$InstallDir\verto-uninstall.ps1`" -Remove -InstallDir `"$InstallDir`""
 Set-ItemProperty -LiteralPath $uninstallKey -Name 'NoModify' -Value 1 -Type DWord
 Set-ItemProperty -LiteralPath $uninstallKey -Name 'NoRepair' -Value 1 -Type DWord
 Set-ItemProperty -LiteralPath $uninstallKey -Name 'EstimatedSize' -Value $sizeKb -Type DWord
-Write-Host 'Integrasi per-user selesai: Start Menu, Send To, menu klasik, entri uninstall.'
+Write-Host 'Integrasi per-user selesai: Start Menu, Send To, menu klasik Convert + Clean, entri uninstall.'
 
 if ($Win11Menu) { Register-Win11Package }
 
@@ -465,4 +542,18 @@ if ($DeleteBackupAfterSuccess -and $hadPrevious -and (Test-Path -LiteralPath (Jo
     Remove-Item -LiteralPath $backup -Recurse -Force
     Write-Host "Backup Verto sebelumnya dihapus atas permintaan eksplisit: $backup (backup migrasi Juanvert.backup-* tidak ikut dihapus)"
 }
+# Ukuran backup + cara menghapusnya, supaya folder ratusan MB itu tidak
+# terlupakan. Installer sendiri tidak menghapusnya (selain opsi eksplisit
+# -DeleteBackupAfterSuccess untuk backup Verto sebelumnya).
+foreach ($backupFolder in @(
+        $(if ($hadPrevious) { $backup }),
+        $script:legacyBackupPath)) {
+    if ($backupFolder -and (Test-Path -LiteralPath $backupFolder)) {
+        $backupMb = ((Get-ChildItem -LiteralPath $backupFolder -Recurse -File |
+            Measure-Object Length -Sum).Sum) / 1MB
+        Write-Host ("Backup disimpan: {0} ({1:N1} MB). Hapus manual bila sudah yakin Verto jalan baik: " +
+            'Remove-Item -LiteralPath "{0}" -Recurse -Force' -f $backupFolder, $backupMb)
+    }
+}
+Write-Host "CLI (PATH tidak diubah installer): & \"$InstallDir\cli\verto.cmd\" help"
 Write-Host "Selesai. Jalankan dari Start Menu: Verto. Registrasi Filee asli tidak disentuh, data %APPDATA% tidak dipindah."

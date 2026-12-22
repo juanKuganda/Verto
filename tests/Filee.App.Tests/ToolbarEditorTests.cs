@@ -682,6 +682,7 @@ public class PresetAvailabilityTests
         private readonly UserDataStore _store;
         private readonly List<Preset> _presets;
         private readonly List<ToolbarProfile> _profiles;
+        private readonly List<string> _turnedOffFields;
         public readonly FakeConverter Built = new("test-built", new ConversionEdge[] { new("png", "jpg"), new("png", "png", Cost: 10) });
         public readonly FakeConverter Gated = new("test-gated", ("png", "webp")) { Available = false };
         public readonly FakeTransformer Turner = new("test-turner", [new("png", "png", Cost: 1)]) { Available = false };
@@ -696,6 +697,10 @@ public class PresetAvailabilityTests
             _store = AppHost.Get<UserDataStore>();
             _presets = _store.Presets.ToList();
             _profiles = _store.Profiles.Select(p => p.Clone()).ToList();
+            // Every field on, whatever the shared store was left with: the palette tests below list the
+            // whole library (to-icns is Developer-only, to-psd Design-only) and must not depend on it.
+            _turnedOffFields = _store.Settings.TurnedOffFields.ToList();
+            _store.Settings.TurnedOffFields = [];
             Loc = AppHost.Get<ILocalizer>();
             var converters = new List<IConverter> { Built, Gated, Turner };
             if (extra is not null)
@@ -711,7 +716,7 @@ public class PresetAvailabilityTests
             [
                 new() { Id = "test-jpg", TargetFormat = "jpg" },
                 new() { Id = "test-webp", TargetFormat = "webp" },
-                new() { Id = "test-kml", TargetFormat = "kml" },
+                new() { Id = "test-kml", TargetFormat = "csv" }, // a spreadsheet target: judged unusable for pictures, under Document
                 new() { Id = "test-rotate-png", TargetFormat = "png", Image = new() { Rotation = ImageRotation.Right90 } },
                 new() { Id = "test-back", TargetFormat = "pdf" },
                 new() { Id = "test-group", Kind = PresetKind.Group, SubPresetIds = ["test-kml"] },
@@ -745,6 +750,7 @@ public class PresetAvailabilityTests
             _store.Presets.AddRange(_presets);
             _store.Profiles.Clear();
             _store.Profiles.AddRange(_profiles);
+            _store.Settings.TurnedOffFields = _turnedOffFields;
             _store.SaveLibrary();
         }
     }
@@ -770,23 +776,6 @@ public class PresetAvailabilityTests
         Assert.Null(Check("test-jpg", pdf, png));
         Assert.Equal(f.Loc["error.no_route"], Check("test-webp", pdf));
         Assert.Null(Check("test-merge", Fixture.Format("pdf")));
-    }
-
-    [AvaloniaFact]
-    public void Spreadsheet_print_studio_requires_xlsx_and_LibreOffice()
-    {
-        var libreOffice = new FakeConverter("libreoffice", ("xlsx", "pdf"));
-        using var f = new Fixture(libreOffice);
-        var studio = f.Preset("tool-sheet-studio");
-
-        Assert.Null(f.Availability.Check(studio, [Fixture.Format("xlsx")]));
-        Assert.Equal(f.Loc["error.unsupported_source"],
-            f.Availability.Check(studio, [Fixture.Format("ods")]));
-        Assert.Null(f.Availability.Check(studio, [Fixture.Format("xlsx"), Fixture.Format("xlsx")]));
-
-        libreOffice.Available = false;
-        Assert.Equal(f.Loc["error.no_route"],
-            f.Availability.Check(studio, [Fixture.Format("xlsx")]));
     }
 
     [AvaloniaFact]
@@ -914,7 +903,9 @@ public class PresetAvailabilityTests
         vm.AddProfileCommand.Execute(null);
         var placed = vm.SelectedProfile!.Profile.PresetIds.Concat(vm.SelectedProfile.Profile.BackPresetIds ?? []).ToHashSet();
         Assert.Empty(vm.SelectedProfile.Profile.Extensions);
-        Assert.Equal(f.Store.Presets.Select(p => p.Id).Except(placed).Order(),
+        // Everything shown: presets of a turned-off field stay out of the palette, as everywhere.
+        var off = f.Store.Settings.TurnedOffFieldSet();
+        Assert.Equal(f.Store.Presets.Where(p => FormatFields.IsShown(p, off)).Select(p => p.Id).Except(placed).Order(),
             vm.Palette.Select(c => c.PresetId).Order());
         Assert.All(vm.Palette, c => Assert.Null(c.Reason));
         Assert.Contains(vm.Palette, c => c.PresetId == "test-kml");
@@ -1180,7 +1171,20 @@ public class PresetAvailabilityTests
     }
 
     [AvaloniaFact]
-    public void Word_backup_envelope_keeps_four_hop_png_direct_only_xlsx_and_translate_available()
+    public void Spreadsheet_print_studio_is_not_offered_without_a_renderer()
+    {
+        using var f = new Fixture();
+
+        // Verto has no spreadsheet renderer (LibreOffice is gone), so the Sheet Studio preset is
+        // not a built-in and no donut offers it; an old library's copy is pruned by migration.
+        Assert.DoesNotContain(BuiltInData.CreatePresets(), p => p.Id == "tool-sheet-studio");
+        Assert.Null(f.Store.FindPreset("tool-sheet-studio"));
+        Assert.DoesNotContain(BuiltInData.CreateProfiles(),
+            p => p.PresetIds.Concat(p.BackPresetIds ?? []).Contains("tool-sheet-studio"));
+    }
+
+    [AvaloniaFact]
+    public void Word_backup_envelope_keeps_four_hop_png_and_direct_only_xlsx_available_but_not_translate()
     {
         using var f = new Fixture();
         var converters = new IConverter[]
@@ -1198,7 +1202,8 @@ public class PresetAvailabilityTests
 
         Assert.Null(availability.Check(new Preset { Id = "to-png", TargetFormat = "png" }, wbk));
         Assert.Null(availability.Check(new Preset { Id = "to-xlsx", TargetFormat = "xlsx" }, wbk));
-        Assert.Null(availability.Check(new Preset
+        // Translate has no engine in Verto: the envelope doesn't make it available either.
+        Assert.Equal(f.Loc["error.unsupported_source"], availability.Check(new Preset
         {
             Id = "translate",
             TargetFormat = BuiltInData.SameAsSource,
@@ -1215,7 +1220,7 @@ public class PresetAvailabilityTests
     }
 
     [AvaloniaFact]
-    public void Generic_backup_envelope_keeps_four_hop_direct_only_and_translate_available()
+    public void Generic_backup_envelope_keeps_four_hop_and_direct_only_available_but_not_translate()
     {
         using var f = new Fixture();
         var converters = new IConverter[]
@@ -1233,7 +1238,7 @@ public class PresetAvailabilityTests
 
         Assert.Null(availability.Check(new Preset { Id = "to-tiff", TargetFormat = "tiff" }, bak));
         Assert.Null(availability.Check(new Preset { Id = "to-xlsx", TargetFormat = "xlsx" }, bak));
-        Assert.Null(availability.Check(new Preset
+        Assert.Equal(f.Loc["error.unsupported_source"], availability.Check(new Preset
         {
             Id = "translate",
             TargetFormat = BuiltInData.SameAsSource,
@@ -1354,9 +1359,9 @@ public class ToolbarPaletteModelTests
         {
             "toolbar.tab.all", "format.category.Image", "format.category.Document",
             "toolbar.tab.edit",
-            "format.category.Geo", "format.category.Font",
         };
-        Assert.Equal(Enum.GetValues<PaletteTab>(), vm.Tabs.Select(t => t.Id));
+        Assert.Equal([PaletteTab.All, PaletteTab.Image, PaletteTab.Document, PaletteTab.Edit],
+            vm.Tabs.Select(t => t.Id));
         Assert.Equal(expectedKeys.Select(key => f.Loc[key]), vm.Tabs.Select(t => t.Label));
     }
 
@@ -1364,17 +1369,17 @@ public class ToolbarPaletteModelTests
     public void Search_finds_hidden_presets_across_tabs()
     {
         using var f = new PresetAvailabilityTests.Fixture();
-        f.Preset("test-kml").Name = "Hidden KML sample";
+        f.Preset("test-kml").Name = "Hidden CSV sample";
         using var vm = f.PageWithPalette("png");
         Assert.DoesNotContain(vm.VisiblePalette, c => c.PresetId == "test-kml");
         Dispatcher.UIThread.RunJobs();
         Assert.True(vm.HasJudgement("test-palette", "test-kml"));
         Assert.DoesNotContain(vm.Palette, c => c.PresetId == "test-kml");
         vm.SelectedTab = vm.Tabs.Single(t => t.Id == PaletteTab.Image);
-        vm.PaletteSearch = " hidden KML ";
+        vm.PaletteSearch = " hidden CSV ";
         Assert.Equal(PaletteTab.All, vm.SelectedTab!.Id);
-        Assert.Contains(vm.Tabs, t => t.Id == PaletteTab.Map);
-        vm.SelectedTab = vm.Tabs.Single(t => t.Id == PaletteTab.Map);
+        Assert.Contains(vm.Tabs, t => t.Id == PaletteTab.Document);
+        vm.SelectedTab = vm.Tabs.Single(t => t.Id == PaletteTab.Document);
         var chip = Assert.Single(vm.VisiblePalette, c => c.PresetId == "test-kml");
         Assert.Equal(PresetUse.Unusable, chip.Use);
         Assert.False(chip.CanAdd);
@@ -1439,7 +1444,7 @@ public class ToolbarPaletteModelTests
     public async Task External_library_save_rejudges_cached_profiles()
     {
         using var f = new PresetAvailabilityTests.Fixture();
-        f.Preset("test-kml").Name = "Hidden KML sample";
+        f.Preset("test-kml").Name = "Hidden CSV sample";
         var a = Profile("external-a", "png");
         using var vm = f.Page(a);
         var b = Profile("external-b", "pdf");
@@ -1553,7 +1558,7 @@ public class ToolbarPaletteModelTests
     public void Deleted_preset_never_resurrects_from_cache()
     {
         using var f = new PresetAvailabilityTests.Fixture();
-        f.Preset("test-kml").Name = "Hidden KML sample";
+        f.Preset("test-kml").Name = "Hidden CSV sample";
         f.Preset("test-jpg").Name = "Hidden JPG sample";
         var a = Profile("delete-a", "png");
         using var vm = f.Page(a);

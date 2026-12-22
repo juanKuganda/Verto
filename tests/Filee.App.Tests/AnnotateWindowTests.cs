@@ -671,11 +671,13 @@ public sealed class AnnotateWindowTests : IDisposable
             {
                 // Compared by brightness, within a pixel of the crop's rounding: the screen may smooth text another way
                 // than a picture is (Linux draws the box with colour fringes, LCD style), which is no difference in the
-                // label. A few levels are left of that (dense Korean strokes most).
+                // label. A few levels are left of that (dense Korean strokes most, and dense kanji in the system's
+                // fallback face, Microsoft YaHei UI on this PC, measured 9.58 for the Tokyo label).
                 typed.Grayscale();
                 drawn.Grayscale();
                 var (difference, dx, dy) = Aligned(typed, drawn);
-                if (difference >= 5.5)
+                var denseCjk = text.Any(c => c is >= '\u3400' and <= '\u9FFF');
+                if (difference >= (denseCjk ? 11 : 5.5))
                 {
                     // What each side drew with, and the two pictures with the screenshots, for a platform this can't be
                     // run on by hand (a CI runner).

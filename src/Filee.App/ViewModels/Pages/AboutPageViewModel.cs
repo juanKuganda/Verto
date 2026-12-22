@@ -1,8 +1,10 @@
 // About: version, license, third-party notices. Verto has no Updates card: the fork does not check for or
 // install Filee upstream releases (see UpdateService.UpdatesEnabled).
 
+using System.Diagnostics;
 using Avalonia.Platform;
 using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 using Filee.App.Services;
 using Filee.Core.Localization;
 
@@ -23,6 +25,14 @@ public sealed partial class AboutPageViewModel : ObservableObject, IDisposable
 
     /// <summary>Fork repository shown on About (Directory.Build.props points it at github.com/juanKuganda/Verto), not an update feed.</summary>
     public string RepositoryUrl { get; } = UpdateService.RepositoryUrl;
+
+    /// <summary>Opens the repository in the default browser (only ever an https address).</summary>
+    [RelayCommand]
+    private void OpenRepository()
+    {
+        if (Uri.TryCreate(RepositoryUrl, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps)
+            Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+    }
 
     /// <summary>Nothing to unsubscribe: the page no longer listens to an update service.</summary>
     public void Dispose()

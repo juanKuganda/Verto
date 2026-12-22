@@ -56,6 +56,16 @@ public static class ProxySetting
             : new NetworkCredential(Uri.UnescapeDataString(proxy.UserInfo[..colon]), Uri.UnescapeDataString(proxy.UserInfo[(colon + 1)..]));
     }
 
+    /// <summary>
+    /// True when the address as typed carries a password. It is saved as typed, in plain text, in
+    /// settings.json (and its .bak), so Settings warns about it; exports never carry the proxy at all
+    /// (BundleSettings has no proxy field).
+    /// </summary>
+    public static bool HasPassword(string? text) =>
+        TryParse(text, out var proxy) && proxy is not null
+        && proxy.UserInfo.IndexOf(':', StringComparison.Ordinal) is var colon && colon >= 0
+        && colon < proxy.UserInfo.Length - 1;
+
     /// <summary>The address for logs: scheme, host and port, never the password.</summary>
     public static string Describe(Uri proxy) => $"{proxy.Scheme}://{proxy.Authority}";
 

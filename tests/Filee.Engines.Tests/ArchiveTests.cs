@@ -18,7 +18,16 @@ public class ArchiveTests(EngineFixture fx) : IClassFixture<EngineFixture>
     [InlineData("/etc/passwd", true)]
     [InlineData("\\abs.txt", true)]
     [InlineData("C:\\drive.txt", true)]
+    [InlineData(".. /evil.txt", true)] // Windows strips the trailing space: still the parent folder
+    [InlineData(".../evil.txt", true)]
+    [InlineData(".. ./evil.txt", true)]
+    [InlineData("a/.. /evil.txt", true)]
+    [InlineData("file.txt:stream", true)] // NTFS alternate data stream
+    [InlineData("a/b.txt:hidden", true)]
+    [InlineData("C:evil.txt", true)]
     [InlineData("a/b/c.txt", false)]
+    [InlineData("a/...b/c.txt", false)]
+    [InlineData("a/b../c.txt", false)]
     [InlineData("한글/파일..txt", false)]
     public void Unsafe_entry_paths_are_recognised(string path, bool unsafePath) =>
         Assert.Equal(unsafePath, ArchiveSafety.IsUnsafePath(path));
@@ -29,8 +38,22 @@ public class ArchiveTests(EngineFixture fx) : IClassFixture<EngineFixture>
         var root = fx.NewFolder();
         Assert.Equal(Path.Combine(root, "폴더", "파일.txt"), ArchiveSafety.ResolveEntryPath(root, @"폴더\파일.txt", "x.alz"));
         Assert.Equal(Path.Combine(root, "a_b", "_CON.txt"), ArchiveSafety.ResolveEntryPath(root, "a|b/CON.txt", "x.alz"));
-        Assert.Equal(Path.Combine(root, "file.txt_stream"), ArchiveSafety.ResolveEntryPath(root, "file.txt:stream", "x.alz")); // no NTFS streams
         Assert.Equal(Path.Combine(root, "dir", "file_"), ArchiveSafety.ResolveEntryPath(root, "./dir//file?", "x.alz"));
+        // An NTFS alternate data stream is refused outright, not renamed into a plain file.
+        Assert.Throws<InvalidDataException>(() => ArchiveSafety.ResolveEntryPath(root, "file.txt:stream", "x.alz"));
+        Assert.Throws<InvalidDataException>(() => ArchiveSafety.ResolveEntryPath(root, ".. /evil.txt", "x.alz"));
+    }
+
+    [Fact]
+    public void Stated_sizes_saturate_instead_of_wrapping()
+    {
+        Assert.Equal(6, ArchiveSafety.TotalSize([1, 2, 3]));
+        Assert.Equal(long.MaxValue, ArchiveSafety.TotalSize([long.MaxValue - 1, 2]));
+        Assert.Equal(long.MaxValue, ArchiveSafety.TotalSize([long.MaxValue, long.MaxValue]));
+        Assert.Equal(long.MaxValue, ArchiveSafety.TotalSize([10, -1]));
+        // And a saturated total is refused for room, not waved through as a small wrapped number.
+        Assert.Throws<IOException>(() => ArchiveSafety.EnsureRoom(long.MaxValue, fx.NewFolder(), "bomb.zip"));
+        Assert.Throws<InvalidDataException>(() => ArchiveSafety.EnsureRoom(-1, fx.NewFolder(), "bomb.zip"));
     }
 
     [Fact]

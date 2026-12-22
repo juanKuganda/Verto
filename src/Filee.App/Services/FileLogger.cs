@@ -14,14 +14,21 @@ public sealed class FileLoggerProvider : ILoggerProvider
     public FileLoggerProvider(string directory)
     {
         _directory = directory;
-        Directory.CreateDirectory(directory);
-        // verto-*.log now; filee-*.log from before the rename is cleaned up on the same schedule.
-        foreach (var old in Directory.EnumerateFiles(directory, "verto-*.log")
-                     .Concat(Directory.EnumerateFiles(directory, "filee-*.log"))
-                     .Where(f => File.GetLastWriteTime(f) < DateTime.Now.AddDays(-14)))
+        // Logging must never stop Verto from starting: a log folder that can't be created or listed
+        // (a file in its place, no permission, an illegal path) leaves a provider whose Write drops
+        // every line instead of an exception on the start-up path.
+        try
         {
-            try { File.Delete(old); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            Directory.CreateDirectory(directory);
+            // verto-*.log now; filee-*.log from before the rename is cleaned up on the same schedule.
+            foreach (var old in Directory.EnumerateFiles(directory, "verto-*.log")
+                         .Concat(Directory.EnumerateFiles(directory, "filee-*.log"))
+                         .Where(f => File.GetLastWriteTime(f) < DateTime.Now.AddDays(-14)))
+            {
+                try { File.Delete(old); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
         }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { }
     }
 
     public ILogger CreateLogger(string categoryName) => new FileLogger(this, categoryName);
@@ -34,9 +41,9 @@ public sealed class FileLoggerProvider : ILoggerProvider
         {
             try
             {
-                File.AppendAllText(Path.Combine(_directory, "verto-{DateTime.Now:yyyyMMdd}.log"), line + Environment.NewLine);
+                File.AppendAllText(Path.Combine(_directory, $"verto-{DateTime.Now:yyyyMMdd}.log"), line + Environment.NewLine);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { }
         }
     }
 

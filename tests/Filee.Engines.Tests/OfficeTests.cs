@@ -379,13 +379,11 @@ public class OfficeTests(EngineFixture fx) : IClassFixture<EngineFixture>
     public void Office_files_convert_without_optional_engines(string from, string to, string engines)
     {
         Assert.Equal(engines.Split(','), BuiltInPlanner("rhwp").Plan(from, to)!.Steps.Select(s => s.Converter.Id));
-        // Built-in conversions win even when LibreOffice is installed, except presentations → PDF, which LibreOffice
-        // lays out like PowerPoint (Settings → Engines, on by default; see LibreOfficeRouteTests).
+        // Verto registers no LibreOffice, so naming it changes nothing: presentations → PDF
+        // also takes the built-in hwpx-writer → rhwp route, never a LibreOffice step.
         var withLibreOffice = fx.Catalog.CreatePlanner(["libreoffice", "rhwp"]).Plan(from, to)!.Steps;
-        if (from == "pptx" && to == "pdf")
-            Assert.Equal("libreoffice", Assert.Single(withLibreOffice).Converter.Id);
-        else
-            Assert.DoesNotContain(withLibreOffice, s => s.Converter.Id == "libreoffice");
+        Assert.Equal(engines.Split(','), withLibreOffice.Select(s => s.Converter.Id));
+        Assert.DoesNotContain(withLibreOffice, s => s.Converter.Id == "libreoffice");
     }
 
     [Theory]

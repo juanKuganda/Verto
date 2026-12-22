@@ -146,7 +146,7 @@ public class DonutFlipTests
             var data = new DataTransfer();
             data.Add(DataTransferItem.CreateFile(window.StorageProvider.TryGetFileFromPathAsync(file).GetAwaiter().GetResult()!));
             var donut = window.DonutControl;
-            var at = At(donut, DonutGeometry.MidAngle(7, ImageBack.Count)); // "to-gif", not the crop tool
+            var at = At(donut, DonutGeometry.MidAngle(6, ImageBack.Count)); // "half-size", not a tool that opens a window
             var inWindow = donut.TranslatePoint(at, window)!.Value;
             window.DragDrop(inWindow, RawDragEventType.DragEnter, data, DragDropEffects.Copy, RawInputModifiers.Control);
             Dispatcher.UIThread.RunJobs();
@@ -530,6 +530,8 @@ public class DonutFlipTests
         TestServices.EnsureInitialized();
         Motion.Configure(false, () => false);
         var originalBack = Images.BackPresetIds?.ToList();
+        var turnedOff = Store.Settings.TurnedOffFields.ToList();
+        Store.Settings.TurnedOffFields = []; // the "to-psd" chip below is in the palette only with Design on
         using var main = new MainWindowViewModel(AppHost.Services, AppHost.Get<ILocalizer>(), AppHost.Get<UpdateService>(), AppHost.Get<UserDataStore>());
         main.Navigate("toolbar");
         var window = new MainWindow { DataContext = main, Width = 1080, Height = 1000 };
@@ -592,6 +594,7 @@ public class DonutFlipTests
         {
             window.Close();
             Images.BackPresetIds = originalBack;
+            Store.Settings.TurnedOffFields = turnedOff;
             Store.SaveLibrary();
             Motion.Configure(false, () => false);
         }

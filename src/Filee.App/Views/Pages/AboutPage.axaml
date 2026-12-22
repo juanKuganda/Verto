@@ -28,10 +28,14 @@
                  points at the fork (github.com/juanKuganda/Verto), not upstream Filee. -->
           <TextBlock Classes="muted" TextWrapping="Wrap"
                      Text="{DynamicResource about.license}" />
-          <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,4,0,0">
-            <PathIcon Width="13" Height="13" Data="{StaticResource Icon.Link}" Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center" />
-            <TextBlock Text="{Binding RepositoryUrl}" Foreground="{DynamicResource AccentBrush}" TextWrapping="Wrap" VerticalAlignment="Center" />
-          </StackPanel>
+          <Button Classes="ghost" Command="{Binding OpenRepositoryCommand}" HorizontalAlignment="Left"
+                  Padding="6,4" Margin="-6,2,0,0" ToolTip.Tip="{Binding RepositoryUrl}"
+                  AutomationProperties.Name="{DynamicResource about.github}">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <PathIcon Width="13" Height="13" Data="{StaticResource Icon.Link}" Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center" />
+              <TextBlock Text="{Binding RepositoryUrl}" Foreground="{DynamicResource AccentBrush}" TextWrapping="Wrap" VerticalAlignment="Center" />
+            </StackPanel>
+          </Button>
         </StackPanel>
       </Grid>
     </Border>

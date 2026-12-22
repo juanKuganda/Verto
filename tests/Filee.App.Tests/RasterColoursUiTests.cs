@@ -1,5 +1,7 @@
-// UI integration for colour-mapped raster preview presets (#155): Map palette tab, PresetAvailability filtering
+// UI integration for colour-mapped raster previews (#155): Map palette tab, PresetAvailability filtering
 // (tiff and hgt only), PresetEditorViewModel visibility/save rules, and RadialViewModel Rule 4 (hgt vs tif).
+// The geo-colours built-in presets were cut with the out-of-scope audit, so these use custom presets carrying
+// the same RasterColours setting a saved preset from an older version would have.
 
 using Avalonia.Headless.XUnit;
 using Avalonia.Threading;
@@ -20,8 +22,11 @@ public class RasterColoursUiTests
     public void Colour_presets_go_to_the_map_tab_and_plain_png_stays_on_image()
     {
         var presets = BuiltInData.CreatePresets();
-        var terrain = presets.Single(p => p.Id == "geo-colours-terrain");
-        var viridis = presets.Single(p => p.Id == "geo-colours-viridis");
+        Assert.DoesNotContain(presets, p => p.Id.StartsWith("geo-colours-", StringComparison.Ordinal));
+        var terrain = new Preset { Id = "geo-colours-terrain", Name = "Terrain colours", TargetFormat = "png" };
+        terrain.Image.RasterColours = RasterColours.Terrain;
+        var viridis = new Preset { Id = "geo-colours-viridis", Name = "Viridis colours", TargetFormat = "png" };
+        viridis.Image.RasterColours = RasterColours.Viridis;
         var plainPng = presets.Single(p => p.Id == "to-png");
 
         Assert.Equal(PaletteTab.Map, ToolbarPageViewModel.TabOf(terrain));
@@ -34,9 +39,10 @@ public class RasterColoursUiTests
     {
         TestServices.EnsureInitialized("en");
         var availability = AppHost.Get<PresetAvailability>();
-        var presets = BuiltInData.CreatePresets();
-        var terrain = presets.Single(p => p.Id == "geo-colours-terrain");
-        var viridis = presets.Single(p => p.Id == "geo-colours-viridis");
+        var terrain = new Preset { Id = "geo-colours-terrain", Name = "Terrain colours", TargetFormat = "png" };
+        terrain.Image.RasterColours = RasterColours.Terrain;
+        var viridis = new Preset { Id = "geo-colours-viridis", Name = "Viridis colours", TargetFormat = "png" };
+        viridis.Image.RasterColours = RasterColours.Viridis;
 
         var tiff = FormatRegistry.Get("tiff");
         var hgt = FormatRegistry.Get("hgt");
@@ -96,6 +102,9 @@ public class RasterColoursUiTests
         var savedOff = store.Settings.TurnedOffFields.ToList();
         var images = store.Profiles.Single(p => p.Id == "images");
         var savedFront = images.PresetIds.ToList();
+        var terrain = new Preset { Id = "geo-colours-terrain", Name = "Terrain colours", TargetFormat = "png" };
+        terrain.Image.RasterColours = RasterColours.Terrain;
+        store.Presets.Add(terrain);
         try
         {
             store.Settings.TurnedOffFields = ["geo"];
@@ -112,6 +121,7 @@ public class RasterColoursUiTests
         }
         finally
         {
+            store.Presets.Remove(terrain);
             store.Settings.TurnedOffFields = savedOff;
             images.PresetIds = savedFront;
         }

@@ -17,6 +17,13 @@ namespace Filee.App.Tests;
 
 public class FieldsPageTests
 {
+    // A field gets a switch only when a writable format is hidden by turning it off (geo has none in Verto:
+    // its only format, HGT, is read-only), so the page shows fewer switches than there are switchable fields.
+    private static List<FormatField> SwitchableFields() => FormatFields.All
+        .Where(field => field.CanTurnOff && FormatRegistry.Known.Any(format => format.Writable
+            && FormatFields.Of(format).Contains(field) && FormatFields.Of(format).All(x => x.CanTurnOff)))
+        .ToList();
+
     [AvaloniaFact]
     public void The_page_shows_the_fields_with_the_new_install_defaults()
     {
@@ -34,17 +41,17 @@ public class FieldsPageTests
             RenderTests.Pump();
 
             var switches = window.GetVisualDescendants().OfType<ToggleSwitch>().ToList();
-            Assert.Equal(FormatFields.All.Count(f => f.CanTurnOff), switches.Count);
-            Assert.Equal(FormatFields.All.Where(f => f.CanTurnOff).Select(f => loc[$"fields.name.{f.Id}"]),
+            Assert.Equal(SwitchableFields().Count, switches.Count);
+            Assert.Equal(SwitchableFields().Select(f => loc[$"fields.name.{f.Id}"]),
                 switches.Select(AutomationProperties.GetName));
             Assert.Equal(loc["fields.name.developer"], AutomationProperties.GetName(Assert.Single(switches, s => s.IsChecked == true)));
             Assert.All(switches.Where(s => AutomationProperties.GetName(s) != loc["fields.name.developer"]),
                 s => Assert.False(s.IsChecked));
 
             // The fields that can't be turned off are named at the end, by their category names.
-            var alwaysShown = FormatFields.All.Where(f => !f.CanTurnOff)
+            var alwaysShown = FormatFields.All.Where(f => !f.CanTurnOff
+                    && FormatRegistry.Known.Any(format => format.Writable && FormatFields.Of(format).Contains(f)))
                 .Select(f => loc[$"format.category.{Enum.Parse<FormatCategory>(f.Id, true)}"]).ToList();
-            Assert.Equal(FormatFields.All.Count(f => !f.CanTurnOff), alwaysShown.Count);
             Assert.Contains(loc["format.category.Image"], alwaysShown);
             var sentence = Assert.Single(window.GetVisualDescendants().OfType<TextBlock>(),
                 t => t.Text == loc.Format("fields.always_shown", string.Join(", ", alwaysShown)));
@@ -125,7 +132,7 @@ public class FieldsPageTests
             restarted.Show();
             RenderTests.Pump();
             var switches = restarted.GetVisualDescendants().OfType<ToggleSwitch>().ToList();
-            Assert.Equal(FormatFields.All.Count(f => f.CanTurnOff), switches.Count);
+            Assert.Equal(SwitchableFields().Count, switches.Count);
             Assert.Equal(loc["fields.name.developer"], AutomationProperties.GetName(Assert.Single(switches, s => s.IsChecked == false)));
             Assert.All(switches.Where(s => AutomationProperties.GetName(s) != loc["fields.name.developer"]),
                 s => Assert.True(s.IsChecked));
@@ -148,7 +155,7 @@ public class FieldsPageTests
         {
             var store = new UserDataStore(directory);
             store.Load();
-            store.Settings.TurnedOffFields = ["CAD", "no-such-field"];
+            store.Settings.TurnedOffFields = ["GAME", "no-such-field"];
             store.SaveSettings();
             var saves = 0;
             store.SettingsChanged += (_, _) => saves++;
@@ -157,11 +164,11 @@ public class FieldsPageTests
             window.Show();
             RenderTests.Pump();
             Assert.Equal(0, saves);
-            var cad = window.GetVisualDescendants().OfType<ToggleSwitch>()
-                .Single(s => AutomationProperties.GetName(s) == loc["fields.name.cad"]);
-            Assert.False(cad.IsChecked);
+            var game = window.GetVisualDescendants().OfType<ToggleSwitch>()
+                .Single(s => AutomationProperties.GetName(s) == loc["fields.name.game"]);
+            Assert.False(game.IsChecked);
 
-            cad.IsChecked = true;
+            game.IsChecked = true;
             Dispatcher.UIThread.RunJobs();
             Assert.Equal(["no-such-field"], store.Settings.TurnedOffFields);
             Assert.Equal(1, saves);
@@ -197,7 +204,7 @@ public class FieldsPageTests
             RenderTests.Pump();
 
             var switches = window.GetVisualDescendants().OfType<ToggleSwitch>().ToList();
-            Assert.Equal(FormatFields.All.Count(f => f.CanTurnOff), switches.Count);
+            Assert.Equal(SwitchableFields().Count, switches.Count);
             Assert.Equal(loc["fields.name.developer"], AutomationProperties.GetName(Assert.Single(switches, s => s.IsChecked == true)));
             Assert.All(switches.Where(s => AutomationProperties.GetName(s) != loc["fields.name.developer"]),
                 s => Assert.False(s.IsChecked));

@@ -42,7 +42,9 @@ public class JpegXrTests(EngineFixture fx) : IClassFixture<EngineFixture>
         // Targets other engines write are reached through a lossless PNG.
         foreach (var target in new[] { "pdf", "icns", "svg" })
             Assert.Equal(("wic", "png"), planner.Plan("jxr", target)!.Steps.Select(s => (s.Converter.Id, s.To)).First());
-        Assert.Equal(("wic", "png"), fx.Catalog.CreatePlanner(["ffmpeg"]).Plan("jxr", "heic")!.Steps.Select(s => (s.Converter.Id, s.To)).First());
+        // Verto has no FFmpeg and never writes HEIC (read-only), so there is no route to it,
+        // not even naming the removed engine.
+        Assert.Null(fx.Catalog.CreatePlanner(["ffmpeg"]).Plan("jxr", "heic"));
     }
 
     [Fact]

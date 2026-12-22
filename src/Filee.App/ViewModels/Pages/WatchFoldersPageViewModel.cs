@@ -7,6 +7,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Filee.App.Controls;
 using Filee.App.Services;
+using Filee.Core.Ai;
 using Filee.Core.Formats;
 using Filee.Core.History;
 using Filee.Core.Localization;
@@ -30,7 +31,12 @@ public sealed partial class WatchFoldersPageViewModel : ObservableObject, IDispo
         _service = service;
         _loc = loc;
         _conversions = conversions;
-        Presets = store.Presets.Where(p => !p.IsGroup && !p.IsTool && !(p.UsesAi && AiPolicy.DisablesAi)).Select(p => new Choice<string>(p.Id, loc.DisplayName(p), FormatLabels.NameOf(loc, p.TargetFormat))).ToList();
+        // The AI cut-out is only offered once its model is downloaded: a watch folder cannot ask
+        // for the download, so before that every file would fail. It appears here after the
+        // download (Settings → Engines or the first AI conversion on the donut).
+        Presets = store.Presets.Where(p => !p.IsGroup && !p.IsTool && !(p.UsesAi && AiPolicy.DisablesAi)
+            && !(p.Image.RemoveBackgroundAi && !RmbgModel.IsDownloaded))
+            .Select(p => new Choice<string>(p.Id, loc.DisplayName(p), FormatLabels.NameOf(loc, p.TargetFormat))).ToList();
         OriginalsChoices =
         [
             new Choice<AfterConversion>(AfterConversion.Keep, loc["watch.originals_keep"]),
@@ -70,6 +76,10 @@ public sealed partial class WatchFoldersPageViewModel : ObservableObject, IDispo
     internal string StatusOf(WatchRule rule) =>
         !rule.Enabled ? _loc["watch.status_off"]
         : string.IsNullOrWhiteSpace(rule.Folder) ? _loc["watch.status_no_folder"]
+        // A rule made before the model was deleted (or on another computer): say why it cannot run
+        // instead of "Watching" while every file fails.
+        : _store.FindConversion(rule.PresetId) is { Image.RemoveBackgroundAi: true } && !RmbgModel.IsDownloaded
+            ? _loc["error.rmbg_model_missing"]
         : _service.ErrorOf(rule.Id) is { } error ? _loc.Format("watch.status_error", error)
         : _service.IsWatching(rule.Id) ? _loc["watch.status_watching"]
         : _loc["watch.status_starting"];

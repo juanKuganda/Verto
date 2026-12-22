@@ -28,7 +28,7 @@
       <Setter Property="Cursor" Value="Hand" />
       <Setter Property="Template">
         <ControlTemplate>
-          <Border Background="{TemplateBinding Background}" CornerRadius="999" Padding="12,5">
+          <Border Background="{TemplateBinding Background}" CornerRadius="999" Padding="8,5">
             <ContentPresenter Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
                               Foreground="{TemplateBinding Foreground}" />
           </Border>

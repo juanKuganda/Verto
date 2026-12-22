@@ -35,8 +35,8 @@ public sealed class RmbgConverter : IConverter
     /// <summary>The square input side the model was trained and proven with; the picture is stretched to it.</summary>
     private const int ModelSide = 1024;
 
-    /// <summary>Still-picture formats read through ImageMagick (HEIC included: it is in ImageEncoder.Readable).</summary>
-    private static readonly string[] Sources = ["png", "jpg", "webp", "bmp", "heic", "tiff", "avif", "tga"];
+    /// <summary>Still-picture formats read through ImageMagick; shared with the availability checks.</summary>
+    private static readonly IReadOnlyList<string> Sources = RmbgModel.SourceFormats;
 
     /// <summary>One inference at a time, across every instance of this converter in the app.</summary>
     private static readonly SemaphoreSlim Gate = new(1, 1);
@@ -321,6 +321,15 @@ public sealed class RmbgConverter : IConverter
 
             _session?.Dispose();
             _session = null;
+            // Size alone (IsModelReady) is not proof: a corrupted or substituted same-size file must
+            // never reach ONNX. The hash is cached by size and mtime in RmbgModel, so this is one
+            // 176 MB read per model change, not per picture.
+            if (!RmbgModel.VerifyBeforeLoad(modelPath))
+            {
+                _logger?.LogError("The RMBG-1.4 model at {ModelPath} does not match its pinned SHA-256.", modelPath);
+                throw new ConversionRefusedException("error.rmbg_model_invalid",
+                    "The downloaded RMBG-1.4 model is damaged or was changed. Download it again, then try again.");
+            }
             try
             {
                 using var options = new SessionOptions

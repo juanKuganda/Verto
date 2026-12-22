@@ -17,7 +17,13 @@ public sealed partial class GeneralPageViewModel : ObservableObject, IDisposable
 {
     /// <summary>Portable copies leave installed startup and file-manager entries alone.</summary>
     public bool IsPortable => PortableMode.IsEnabled;
-    public bool CanChangeSystemIntegration => !IsPortable;
+
+    /// <summary>
+    /// Startup and context-menu switches (and the Windows 11 menu buttons) only work when this copy actually
+    /// registers them: not portable, no separate VERTO_DATA_DIR, and a build with registration enabled.
+    /// Without the integration service (tests) the portable check alone decides.
+    /// </summary>
+    public bool CanChangeSystemIntegration => !IsPortable && (_integration?.CanRegister ?? true);
     public string PortableDataDirectory => PortableMode.DataDirectory ?? "";
     private readonly UserDataStore _store;
     private readonly ILocalizer _loc;
@@ -88,7 +94,7 @@ public sealed partial class GeneralPageViewModel : ObservableObject, IDisposable
     public bool ShowColoredMenuBarIconOption => SupportsDockVisibility && ShowMenuBarIcon;
     public string ContextMenuText => _loc[OperatingSystem.IsMacOS() ? "general.context_menu_macos"
         : OperatingSystem.IsLinux() ? "general.context_menu_linux" : "general.context_menu"];
-    public string? IntegrationMessage => _integration?.Error ?? (OperatingSystem.IsMacOS()
+    public string? IntegrationMessage => _integration?.RegistrationBlockedMessage ?? _integration?.Error ?? (OperatingSystem.IsMacOS()
         ? _loc["general.integration_macos"] : OperatingSystem.IsLinux() ? _loc["general.integration_linux"] : null);
 
     /// <summary>Choices for the default save location (everything but "Default" itself).</summary>
@@ -153,11 +159,14 @@ public sealed partial class GeneralPageViewModel : ObservableObject, IDisposable
     partial void OnAllowLocalNetworkChanged(bool value) => Save(s => s.BrowserDrops.AllowLocalNetwork = value);
 
     /// <summary>The proxy for Filee's downloads as typed. Saved whenever it is empty or an address.</summary>
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(ProxyInvalid))]
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(ProxyInvalid)), NotifyPropertyChangedFor(nameof(ProxyHasPassword))]
     private string _proxy;
 
     /// <summary>What is typed isn't a proxy address; the last one that was stays in use.</summary>
     public bool ProxyInvalid => !ProxySetting.TryParse(Proxy, out _);
+
+    /// <summary>The address carries a password, which is saved in plain text: Settings says so.</summary>
+    public bool ProxyHasPassword => ProxySetting.HasPassword(Proxy);
 
     partial void OnProxyChanged(string value)
     {
@@ -335,9 +344,11 @@ public sealed partial class GeneralPageViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _noHistory;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HistoryText))]
+    [NotifyPropertyChangedFor(nameof(HistoryText), nameof(HasHistory))]
     [NotifyCanExecuteChangedFor(nameof(ClearHistoryCommand))]
     private int _historyCount;
+
+    public bool HasHistory => HistoryCount > 0;
 
     [ObservableProperty] private bool _historyCleared;
 

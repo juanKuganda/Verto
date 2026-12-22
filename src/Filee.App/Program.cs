@@ -53,6 +53,15 @@ internal static class Program
         Environment.SetEnvironmentVariable("FILEE_AI_API_KEY", null);
         if (args.Length > 0 && args[0] == "--update-swap")
         {
+            // Verto has no updater (UpdateService.UpdatesEnabled): the portable swap helper never runs,
+            // whoever asks. The refusal is logged where the caller expected the swap log, if it named one.
+            if (!UpdateService.UpdatesEnabled)
+            {
+                PortableUpdateHelper.LogAborted(
+                    args.Length >= 4 ? args[3] : null,
+                    "Update aborted: updates are disabled in Verto");
+                return 1;
+            }
             if (!CommandLine.TryParseUpdateSwap(args, out var swapOptions))
             {
                 PortableUpdateHelper.LogAborted(

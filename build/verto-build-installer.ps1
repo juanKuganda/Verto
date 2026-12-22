@@ -8,7 +8,8 @@
   Releases/Verto-1.0-win-x64) dan hasil build/verto-build-explorer-
   menu.ps1 (default build/.cache/verto-explorer-menu), lalu membuat:
 
-    Releases/Verto-<Version>-win-x64-Setup/
+    Releases/Verto-<label>-win-x64-Setup/  (label = dua komponen pertama
+      versi, mis. 1.0 dari 1.0.0, sama dengan nama zip rilis)
       Install-Verto.ps1     (dari build/verto-installer.ps1)
       PANDUAN-INSTALL.md    (panduan singkat untuk pengguna, dibuat skrip
                              ini; termasuk batas SmartScreen unsigned dan
@@ -19,7 +20,7 @@
                              jalur relatif terhadap folder bundle)
       app/                  (payload: Verto.exe, DLL, engines,
                              VertoExplorerMenu.dll/.msix)
-    Releases/Verto-<Version>-win-x64-Setup.zip
+    Releases/Verto-<label>-win-x64-Setup.zip
 
   Untuk zip rilis publik satu perintah (publish + menu + bundle +
   Verto-1.0-win-x64.zip) pakai build/verto-release.ps1; skrip ini hanya
@@ -31,6 +32,11 @@
   memblokir bila bundle diunduh dari internet. Itu batas jalur gratis;
   SHA256SUMS hanya membuktikan file sama dengan yang dibungkus di PC ini,
   bukan identitas penerbit. Lihat docs/VERTO-INSTALLER.md.
+
+  Versi bundle disuntikkan ke salinan Install-Verto.ps1 di bundle
+  (default parameter -Version diganti versi bundle ini, dinormalkan ke
+  tiga komponen), jadi DisplayVersion entri uninstall selalu versi
+  bundle yang dipasang, bukan default skrip sumber.
 
   Penolakan keras: payload berisi Filee.exe, FileeExplorerMenu.*,
   Juanvert.exe, JuanvertExplorerMenu.* (identitas lama sebelum rename),
@@ -62,13 +68,15 @@ if (-not $OutputRoot) { $OutputRoot = Join-Path $root 'Releases' }
 $PublishDir = [IO.Path]::GetFullPath($PublishDir)
 $ExplorerMenuDir = [IO.Path]::GetFullPath($ExplorerMenuDir)
 
-function Resolve-SourceFile([string]$folder, [string]$plain, [string]$newName) {
+function Resolve-SourceFile([string]$folder, [string]$plain) {
     $plainPath = Join-Path $folder $plain
     if (Test-Path -LiteralPath $plainPath) { return $plainPath }
-    $newPath = Join-Path $folder $newName
-    if (Test-Path -LiteralPath $newPath) { return $newPath }
-    throw "Tidak ketemu: $plainPath maupun $newPath"
+    throw "Tidak ketemu: $plainPath"
 }
+# Label dua komponen untuk nama folder/zip (1.0), versi penuh tiga
+# komponen untuk panduan dan DisplayVersion (1.0.0). Satu sumber: -Version.
+$label = ($Version -split '\.')[0..1] -join '.'
+$fullVersion = if ($Version -match '^\d+\.\d+$') { "$Version.0" } else { $Version }
 
 if (-not (Test-Path -LiteralPath (Join-Path $PublishDir 'Verto.exe'))) {
     throw "Folder publish tidak valid, Verto.exe tidak ada di $PublishDir. Jalankan dulu build/verto-publish.ps1 atau arahkan -PublishDir."
@@ -83,13 +91,13 @@ foreach ($required in $(if ($SkipWin11Menu) { @() } else { @('VertoExplorerMenu.
         throw "$required tidak ada di $ExplorerMenuDir. Jalankan dulu build/verto-build-explorer-menu.ps1."
     }
 }
-$installerSource = Resolve-SourceFile $PSScriptRoot 'verto-installer.ps1' 'verto-installer.ps1.new'
+$installerSource = Resolve-SourceFile $PSScriptRoot 'verto-installer.ps1'
 $docsSource = $null
-try { $docsSource = Resolve-SourceFile (Join-Path $root 'docs') 'VERTO-INSTALLER.md' 'VERTO-INSTALLER.md.new' }
+try { $docsSource = Resolve-SourceFile (Join-Path $root 'docs') 'VERTO-INSTALLER.md' }
 catch { Write-Warning 'docs/VERTO-INSTALLER.md tidak ada; bundle dibuat tanpa dokumentasi installer.' }
 
 New-Item -ItemType Directory -Force -Path $OutputRoot | Out-Null
-$bundle = Join-Path $OutputRoot "Verto-$Version-win-x64-Setup"
+$bundle = Join-Path $OutputRoot "Verto-$label-win-x64-Setup"
 $zip = "$bundle.zip"
 if (Test-Path -LiteralPath $bundle) { throw "Folder bundle sudah ada: $bundle. Pindahkan/ganti nama dulu; skrip ini tidak menimpa atau menghapus." }
 if (-not $NoZip -and (Test-Path -LiteralPath $zip)) { throw "Zip sudah ada: $zip. Pindahkan/ganti nama dulu; skrip ini tidak menimpa atau menghapus." }
@@ -102,12 +110,53 @@ if (-not $SkipWin11Menu) {
     Copy-Item -LiteralPath (Join-Path $ExplorerMenuDir 'VertoExplorerMenu.msix') -Destination $appDir -Force
 }
 Copy-Item -LiteralPath $installerSource -Destination (Join-Path $bundle 'Install-Verto.ps1') -Force
+# Suntikkan versi bundle ke installer salinan: DisplayVersion entri
+# uninstall membaca parameter -Version ini. Gagal menemukan pola
+# default = berhenti, bukan diam-diam mengantar versi salah.
+$installerCopy = Join-Path $bundle 'Install-Verto.ps1'
+$installerText = [IO.File]::ReadAllText($installerCopy)
+$versionPattern = "[string]`$Version = '1.0.0'"
+if (-not $installerText.Contains($versionPattern)) {
+    throw "Pola default -Version tidak ketemu di $installerSource; suntikan versi bundle gagal. Periksa parameter installer."
+}
+$installerText = $installerText.Replace($versionPattern, "[string]`$Version = '$fullVersion'")
+[IO.File]::WriteAllText($installerCopy, $installerText, [Text.UTF8Encoding]::new($false))
+Write-Host "Versi bundle disuntikkan ke Install-Verto.ps1: $fullVersion"
 if ($docsSource) { Copy-Item -LiteralPath $docsSource -Destination (Join-Path $bundle 'VERTO-INSTALLER.md') -Force }
 
 # Panduan singkat untuk pengguna akhir, dibuat di sini supaya setiap
 # bundle selalu membawanya (bukan bergantung file docs terpisah).
+# Bagian menu Win11 mengikuti isi bundle ini: bundle tanpa paket menu
+# tidak boleh menjanjikannya di panduan.
+$win11Panduan = if ($SkipWin11Menu) {
+    @'
+## Menu tingkat atas Windows 11
+
+Bundle ini dibuat TANPA paket menu tingkat atas Windows 11
+(-SkipWin11Menu), jadi menu itu tidak tersedia dari zip ini dan
+Install-Verto.ps1 -Win11Menu akan menolak dengan jelas. Menu klik kanan
+klasik tetap terpasang (di Windows 11 muncul di Show more options).
+'@
+} else {
+    @'
+## Menu tingkat atas Windows 11 (langkah terpisah, satu UAC)
+
+Menu klik kanan tingkat atas Windows 11 butuh paket identitas sparse.
+Paket Verto tidak bertanda tangan, dan Windows memasang paket unsigned
+berisi executable untuk semua user, jadi langkah ini saja yang meminta
+satu prompt UAC (admin). Ini terpisah dari pemasangan biasa di atas,
+boleh dilewati, dan update aplikasi berikutnya tidak butuh UAC lagi:
+
+```powershell
+pwsh -ExecutionPolicy Bypass -File .\Install-Verto.ps1 -Win11Menu
+```
+
+Bila entri Konversi dengan Verto belum muncul di menu tingkat atas,
+restart File Explorer atau sign out/in sekali.
+'@
+}
 $panduan = @"
-# Panduan install Verto $Version (Windows x64)
+# Panduan install Verto $fullVersion (Windows x64)
 
 Verto adalah converter file yang berjalan lokal dan offline. File kamu
 tidak diunggah ke server mana pun.
@@ -116,9 +165,12 @@ tidak diunggah ke server mana pun.
 
 - Windows 10/11 x64. Paket ini self-contained, tidak perlu memasang .NET.
 - PowerShell 7 (perintah ``pwsh``) untuk menjalankan installer.
-- Model hapus background AI (RMBG-1.4) tidak ikut di zip ini. Fitur itu
-  mengunduh modelnya sendiri (sekitar 168 MB) hanya sesudah persetujuan
-  eksplisit di dalam aplikasi.
+- Unduhan sesudah install hanya dua, keduanya atas perintahmu sendiri:
+  model hapus background AI (RMBG-1.4, sekitar 168 MB, tidak ikut di zip
+  ini, hanya sesudah persetujuan eksplisit di aplikasi), dan engine yang
+  kamu minta sendiri lewat perintah CLI ``verto engines install`` atau
+  ``verto engines download`` (mis. rhwp). Verto tidak mengecek update dan
+  tidak mengunduh apa pun sendiri.
 
 ## Isi zip
 
@@ -147,7 +199,9 @@ tidak diunggah ke server mana pun.
    shortcut Start Menu dan Send To, menu klik kanan klasik (di Windows
    11 muncul di Show more options), dan entri uninstall sendiri.
    Instalasi Verto sebelumnya disimpan sebagai folder
-   ``Verto.backup-<timestamp>``, tidak dihapus. Instalasi Juanvert lama
+   ``Verto.backup-<timestamp>``, tidak dihapus; di akhir install,
+   installer mencetak ukuran folder backup itu dan perintah menghapusnya
+   bila kamu sudah yakin. Instalasi Juanvert lama
    (nama Verto sebelumnya) dibersihkan entrinya dan foldernya disimpan
    sebagai ``Juanvert.backup-<timestamp>``. Data di ``%APPDATA%`` tidak
    dipindah dan tidak dihapus installer.
@@ -155,20 +209,21 @@ tidak diunggah ke server mana pun.
 Opsi lain: ``-DesktopIcon`` untuk ikon Desktop, ``-Startup`` untuk jalan
 saat sign in.
 
-## Menu tingkat atas Windows 11 (langkah terpisah, satu UAC)
+## Command line (CLI)
 
-Menu klik kanan tingkat atas Windows 11 butuh paket identitas sparse.
-Paket Verto tidak bertanda tangan, dan Windows memasang paket unsigned
-berisi executable untuk semua user, jadi langkah ini saja yang meminta
-satu prompt UAC (admin). Ini terpisah dari pemasangan biasa di atas,
-boleh dilewati, dan update aplikasi berikutnya tidak butuh UAC lagi:
+Installer TIDAK mengubah PATH. Jalankan CLI dengan path penuhnya:
 
 ``````powershell
-pwsh -ExecutionPolicy Bypass -File .\Install-Verto.ps1 -Win11Menu
+& "`$env:LocalAppData\Programs\Verto\cli\verto.cmd" help
+& "`$env:LocalAppData\Programs\Verto\verto-cli.exe" version
 ``````
 
-Bila entri Konversi dengan Verto belum muncul di menu tingkat atas,
-restart File Explorer atau sign out/in sekali.
+``cli\verto.cmd`` adalah shim ke ``verto-cli.exe`` di folder yang sama.
+Kalau mau perintah ``verto`` saja, tambahkan folder
+``%LocalAppData%\Programs\Verto\cli`` ke PATH user sendiri; installer
+sengaja tidak menyentuh PATH.
+
+$win11Panduan
 
 ## Peringatan SmartScreen: baca sebelum lanjut
 
@@ -226,7 +281,7 @@ $lines = Get-ChildItem -LiteralPath $bundle -Recurse -File |
     $relative = $_.FullName.Substring($bundle.Length + 1).Replace('\', '/')
     "$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $relative"
 }
-Set-Content -LiteralPath $sumsPath -Value $lines -Encoding ascii
+[IO.File]::WriteAllText($sumsPath, ($lines -join "`n") + "`n", [Text.Encoding]::ASCII) # LF saja: sha256sum -c menolak nama file ber-CR
 
 $files = @(Get-ChildItem -LiteralPath $bundle -Recurse -File)
 $total = ($files | Measure-Object Length -Sum).Sum
@@ -244,6 +299,5 @@ Uji di PC ini (tidak menyentuh instalasi yang jalan sampai langkah pasang):
 Pasang per-user (tutup Verto dan Juanvert lama dulu; entri Juanvert lama
 dibersihkan installer, folder Juanvert lama disimpan sebagai backup):
   pwsh -ExecutionPolicy Bypass -File "$bundle\Install-Verto.ps1"
-Pasang + menu tingkat atas Windows 11 (satu UAC):
-  pwsh -ExecutionPolicy Bypass -File "$bundle\Install-Verto.ps1" -Win11Menu
+$(if ($SkipWin11Menu) { 'Bundle ini TANPA menu tingkat atas Windows 11 (-SkipWin11Menu); jangan janjikan menu itu untuk bundle ini.' } else { "Pasang + menu tingkat atas Windows 11 (satu UAC):`n  pwsh -ExecutionPolicy Bypass -File `"$bundle\Install-Verto.ps1`" -Win11Menu" })
 "@

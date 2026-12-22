@@ -7,17 +7,21 @@ that scope will not be added back. If you need the full converter, use
 [Filee itself](https://github.com/KnifeLemon/Filee), and please send general improvements there, where
 they help everyone.
 
-Bug reports about Verto itself are welcome as issues. Security problems go through
-[SECURITY.md](SECURITY.md), not a public issue.
+Bug reports about Verto itself are welcome as issues; that is the only thing issues are for here.
+There is no support and no feature-request channel, and an issue does not promise a fix or a reply.
+Security problems go through [SECURITY.md](SECURITY.md), not a public issue.
 
 ## Build
 
-Requirements: .NET SDK 10 (see `global.json`) and PowerShell 7.
+Requirements: .NET SDK 10 (see `global.json`) and PowerShell 7. The rhwp engine and the Noto fonts
+are fetched at build time, pinned by SHA-256; the fonts are embedded at publish time and publish
+refuses to run without them.
 
 ```powershell
 git clone https://github.com/juanKuganda/Verto.git
 cd Verto
 pwsh build/fetch-engines.ps1 -Only rhwp
+pwsh build/fetch-fonts.ps1
 dotnet build Filee.slnx -c Release
 dotnet test tests/Filee.Core.Tests/Filee.Core.Tests.csproj -c Release --no-build
 dotnet test tests/Filee.Engines.Tests/Filee.Engines.Tests.csproj -c Release --no-build
@@ -44,9 +48,11 @@ and downloaded models then live there, and the copy registers no startup entry o
 - UI strings live in `src/Filee.App/Assets/i18n/*.json`, never hard-coded. A new key goes into every
   language file in the same change; a test checks they match.
 - Never modify a conversion's input file, and never write outside the output paths the allocator hands out.
-- No new downloads at runtime. The one exception that exists is the RMBG-1.4 model, downloaded once after
-  explicit consent and verified by SHA-256. The rhwp engine is fetched at build time, pinned by URL and
-  SHA-256 in `src/Filee.Engines/Infrastructure/engines.json`.
+- No new downloads at runtime. The two that exist are both user-commanded: the RMBG-1.4 model,
+  downloaded once after explicit consent and verified by SHA-256, and an engine the user explicitly
+  asks for with `verto engines install` or `verto engines download`. The rhwp engine is otherwise
+  fetched at build time, pinned by URL and SHA-256 in
+  `src/Filee.Engines/Infrastructure/engines.json`, as are the Noto fonts by `build/fetch-fonts.ps1`.
 - A new third-party component gets a line in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md), and the MIT
   attribution to Myeonggu Kim (KnifeLemon) and the Filee contributors in [LICENSE](LICENSE) stays as it is.
 - Keep changes small and scoped, with a test where the behaviour is testable. Screenshots for UI changes.
@@ -61,6 +67,9 @@ pwsh -ExecutionPolicy Bypass -File build/verto-release.ps1 -DryRun
 pwsh -ExecutionPolicy Bypass -File build/verto-release.ps1
 ```
 
-That produces `Releases/Verto-<version>-win-x64.zip` plus its `.sha256` file. Verto builds are not
+That fetches the Noto fonts first, then produces `Releases/Verto-<label>-win-x64.zip` (label is the
+first two version components, e.g. `1.0` for `1.0.0`) plus its `.sha256` file. The payload-only zip
+from `build/verto-publish.ps1 -Zip` is `Verto-<label>-win-x64-payload.zip`; it is not portable,
+because running its `Verto.exe` registers Verto's startup entry and Explorer menu. Verto builds are not
 code-signed, so SmartScreen may warn on a downloaded bundle; that is a known limit, stated in the README.
 There is no update channel: a new version is a new bundle, installed over the old one by the installer.

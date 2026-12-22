@@ -101,12 +101,14 @@ public partial class LocalizationTests
         [
             "toolbar.tab.all",
             "toolbar.tab.edit",
-            "toolbar.tab.model3d_cad",
             "format.category.Image",
+            "format.category.Pdf",
             "format.category.Document",
-            "format.category.Geo",
-            "format.category.Archive",
-            "format.category.Font"
+            "format.category.Spreadsheet",
+            "format.category.Presentation",
+            "format.category.Hwp",
+            "format.category.Text",
+            "format.category.Vector"
         ];
 
         foreach (var language in LocalizationService.Languages)
@@ -239,6 +241,9 @@ public partial class LocalizationTests
     [InlineData("vi-VN", "vi")]
     [InlineData("vi", "vi")]
     [InlineData("vin-TZ", "en")]
+    [InlineData("bn", "bn-BD")]
+    [InlineData("bn-BD", "bn-BD")]
+    [InlineData("bn-IN", "bn-BD")]
     [InlineData("sv-SE", "en")]
     [InlineData("", "en")] // Linux without LANG: the invariant culture
     public void Auto_follows_the_language_the_user_reads_the_os_in(string os, string expected) =>

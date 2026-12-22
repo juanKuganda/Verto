@@ -41,6 +41,24 @@ internal static class HistoryThumbnails
     /// <summary>Whether <paramref name="path"/> is a picture a thumbnail can be made of (by its extension only).</summary>
     public static bool CanShow(string path) => Readable.Contains(Path.GetExtension(path).TrimStart('.'));
 
+    /// <summary>
+    /// Forgets every cached thumbnail and disposes its bitmap: clearing the history must not leave the
+    /// pictures of the cleared conversions sitting in memory (or come back through <see cref="Cached"/>).
+    /// Callers clear after the history list has been rebuilt without them, so nothing on screen is disposed
+    /// under itself.
+    /// </summary>
+    public static void ClearCache()
+    {
+        List<Bitmap> bitmaps;
+        lock (CacheLock)
+        {
+            bitmaps = [.. Cache.Values.Select(entry => entry.Bitmap).OfType<Bitmap>()];
+            Cache.Clear();
+        }
+        foreach (var bitmap in bitmaps.Distinct())
+            bitmap.Dispose();
+    }
+
     /// <summary>The thumbnail made last time for <paramref name="path"/>, without looking at the file.</summary>
     public static Bitmap? Cached(string path)
     {

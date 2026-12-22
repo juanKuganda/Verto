@@ -62,6 +62,18 @@ public sealed class ProxySettingTests
         Assert.Null(ProxySetting.CredentialsOf(new Uri("http://proxy.example:7890")));
     }
 
+    [Theory]
+    [InlineData("http://user:pass@proxy.example:7890", true)]
+    [InlineData("socks5://user:p%40ss@proxy.example:1080", true)]
+    [InlineData("http://user@proxy.example:7890", false)]
+    [InlineData("http://user:@proxy.example:7890", false)]
+    [InlineData("http://proxy.example:7890", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    [InlineData("not a proxy", false)]
+    public void A_password_in_the_address_is_recognised_for_the_plain_text_warning(string? text, bool expected) =>
+        Assert.Equal(expected, ProxySetting.HasPassword(text));
+
     [Fact]
     public void A_set_proxy_takes_internet_addresses_and_the_password_stays_out_of_its_address()
     {

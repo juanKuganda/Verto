@@ -1183,7 +1183,7 @@ public class ToolbarPaletteViewTests
         var profiles = view.Page.GetVisualDescendants().OfType<ListBox>().Single(l => l.Classes.Contains("soft"));
         profiles.SelectedItem = vm.Profiles[^1];
         RenderTests.Pump();
-        Assert.Equal(Enum.GetValues<PaletteTab>(), view.TabIds);
+        Assert.Equal([PaletteTab.All, PaletteTab.Image, PaletteTab.Document, PaletteTab.Edit], view.TabIds);
         Assert.True(view.Tabs.IsEffectivelyVisible);
         Assert.Same(view.Tabs.Items[0], view.Tabs.SelectedItem);
         Assert.Equal(PaletteTab.All, vm.SelectedTab!.Id);
@@ -1275,10 +1275,10 @@ public class ToolbarPaletteViewTests
         using var vm = f.Page(Profile("tabs-all"));
         using var view = new View(vm);
         var groups = f.Store.Presets.Where(p => p.IsGroup).Select(p => p.Id).ToList();
-        Assert.Equal(Enum.GetValues<PaletteTab>(), view.TabIds);
+        Assert.Equal([PaletteTab.All, PaletteTab.Image, PaletteTab.Document, PaletteTab.Edit], view.TabIds);
 
         var shown = new Dictionary<PaletteTab, List<string>>();
-        foreach (var tab in Enum.GetValues<PaletteTab>())
+        foreach (var tab in view.TabIds)
         {
             view.ClickTab(tab);
             var chips = view.Chips;
@@ -1289,7 +1289,7 @@ public class ToolbarPaletteViewTests
         foreach (var tool in new[] { "tool-crop", "tool-join", "test-same" })
         {
             Assert.Contains(tool, shown[PaletteTab.Edit]);
-            Assert.DoesNotContain(tool, shown[PaletteTab.Map]);
+            Assert.DoesNotContain(tool, shown[PaletteTab.Document]);
             Assert.DoesNotContain(tool, shown[PaletteTab.Image]);
         }
         Assert.Contains("to-png", shown[PaletteTab.Image]);
@@ -1316,7 +1316,7 @@ public class ToolbarPaletteViewTests
     public void Search_finds_hidden_presets_across_tabs()
     {
         using var f = new PresetAvailabilityTests.Fixture();
-        f.Preset("test-kml").Name = "Hidden KML sample";
+        f.Preset("test-kml").Name = "Hidden CSV sample";
         // A second match of another kind keeps the tab row up while searching (one kind alone would hide it).
         f.Preset("test-jpg").Name = "Hidden JPG sample";
         using var vm = f.PageWithPalette("png");
@@ -1324,17 +1324,20 @@ public class ToolbarPaletteViewTests
         using var view = new View(vm);
         Assert.True(vm.HasJudgement("test-palette", "test-kml"));
         Assert.DoesNotContain("test-kml", view.Chips);
-        Assert.Contains(PaletteTab.Map, view.TabIds);
+        // No Document tab yet: every Document preset is unusable for this PNG donut (the fixture
+        // catalog has no picture-to-document route), so the tab only appears once the search
+        // below reveals the hidden CSV preset.
+        Assert.DoesNotContain(PaletteTab.Document, view.TabIds);
 
         view.ClickTab(PaletteTab.Image);
         Assert.Contains("test-jpg", view.Chips);
-        Assert.Contains("Hidden KML", f.Loc.DisplayName(f.Preset("test-kml")));
+        Assert.Contains("Hidden CSV", f.Loc.DisplayName(f.Preset("test-kml")));
         view.Type("Hidden");
-        Assert.Equal([PaletteTab.All, PaletteTab.Image, PaletteTab.Map], view.TabIds);
+        Assert.Equal([PaletteTab.All, PaletteTab.Image, PaletteTab.Document], view.TabIds);
         Assert.Equal(PaletteTab.Image, view.Selected);
         Assert.Equal(["test-jpg"], view.Chips);
 
-        view.ClickTab(PaletteTab.Map);
+        view.ClickTab(PaletteTab.Document);
         Assert.Equal(["test-kml"], view.Chips);
         var chip = view.Chip("test-kml");
         Assert.Contains("dimmed", chip.Classes);
@@ -1342,7 +1345,7 @@ public class ToolbarPaletteViewTests
         Assert.Equal(f.Loc["error.no_route"], ToolTip.GetTip(chip));
         Assert.False(((PaletteChip)chip.DataContext!).CanAdd);
 
-        // Cleared: hidden again, its Map tab goes with it and All takes over.
+        // Cleared: hidden again, its Document tab goes with it and All takes over.
         view.ClearSearch();
         Assert.DoesNotContain("test-kml", view.Chips);
         Assert.Contains("test-webp", view.Chips);
@@ -1353,23 +1356,23 @@ public class ToolbarPaletteViewTests
     public void External_library_save_restores_selected_tab_after_rejudging()
     {
         using var f = new PresetAvailabilityTests.Fixture();
-        f.Preset("test-kml").Name = "Hidden KML sample";
+        f.Preset("test-kml").Name = "Hidden CSV sample";
         f.Preset("test-jpg").Name = "Hidden JPG sample";
         using var vm = f.PageWithPalette("png");
         Dispatcher.UIThread.RunJobs();
         using var view = new View(vm);
         var groups = f.Store.Presets.Where(p => p.IsGroup).Select(p => p.Id).ToList();
 
-        // Before the save: the search shows both, the KML one dimmed under Map, the JPG one under Image.
+        // Before the save: the search shows both, the CSV one dimmed under Document, the JPG one under Image.
         view.Type("Hidden");
         Assert.Equal("Hidden", view.Search.Text);
-        Assert.Equal([PaletteTab.All, PaletteTab.Image, PaletteTab.Map], view.TabIds);
-        view.ClickTab(PaletteTab.Map);
-        var kml = view.Chip("test-kml");
-        Assert.Equal(PresetUse.Unusable, ((PaletteChip)kml.DataContext!).Use);
-        Assert.Contains("dimmed", kml.Classes);
-        Assert.Equal(0.55, kml.Opacity);
-        Assert.Equal(f.Loc["error.no_route"], ToolTip.GetTip(kml));
+        Assert.Equal([PaletteTab.All, PaletteTab.Image, PaletteTab.Document], view.TabIds);
+        view.ClickTab(PaletteTab.Document);
+        var csv = view.Chip("test-kml");
+        Assert.Equal(PresetUse.Unusable, ((PaletteChip)csv.DataContext!).Use);
+        Assert.Contains("dimmed", csv.Classes);
+        Assert.Equal(0.55, csv.Opacity);
+        Assert.Equal(f.Loc["error.no_route"], ToolTip.GetTip(csv));
         view.ClickTab(PaletteTab.Image);
         Assert.Equal(["test-jpg"], view.Chips.Except(groups));
         view.ClearSearch();
@@ -1425,7 +1428,10 @@ public class ToolbarPaletteViewTests
     [AvaloniaFact]
     public void Profile_change_resets_tab_but_face_flip_keeps_it()
     {
-        using var f = new PresetAvailabilityTests.Fixture();
+        // JPG to PNG as well as PNG to JPG: the JPG donut then has an Image tab beside Edit, so its
+        // tab row shows instead of repeating All.
+        using var f = new PresetAvailabilityTests.Fixture(
+            new PresetAvailabilityTests.FakeConverter("test-jpg-png", ("jpg", "png")));
         WithoutPictureEditTools(f);
         var jpg = Profile("tabs-jpg", "jpg");
         using var vm = f.Page(jpg);
@@ -1436,13 +1442,13 @@ public class ToolbarPaletteViewTests
         using var view = new View(vm);
         var faces = view.Page.FindControl<Border>("FaceSwitch")!.GetVisualDescendants().OfType<RadioButton>().ToList();
         var profiles = view.Page.GetVisualDescendants().OfType<ListBox>().Single(l => l.Classes.Contains("soft"));
-        Assert.Equal([PaletteTab.All, PaletteTab.Edit], view.TabIds);
+        Assert.Equal([PaletteTab.All, PaletteTab.Image, PaletteTab.Edit], view.TabIds);
         // PNG judged once: going there later shows its tabs at once, so only the reset makes it All.
         profiles.SelectedItem = vm.Profiles.Single(p => p.Profile == png);
         Dispatcher.UIThread.RunJobs();
         profiles.SelectedItem = vm.Profiles.Single(p => p.Profile == jpg);
         RenderTests.Pump();
-        Assert.Equal([PaletteTab.All, PaletteTab.Edit], view.TabIds);
+        Assert.Equal([PaletteTab.All, PaletteTab.Image, PaletteTab.Edit], view.TabIds);
 
         view.ClickTab(PaletteTab.Edit);
         view.Click(faces[1]);
@@ -1484,12 +1490,12 @@ public class ToolbarPaletteViewTests
     public void Unusable_blocks_add_but_allows_edit()
     {
         using var f = new PresetAvailabilityTests.Fixture();
-        f.Preset("test-kml").Name = "Hidden KML sample";
+        f.Preset("test-kml").Name = "Hidden CSV sample";
         using var vm = f.PageWithPalette("png");
         Dispatcher.UIThread.RunJobs();
         using var view = new View(vm);
         List<string> Slices() => vm.SelectedProfile!.Profile.PresetIds;
-        view.Type("Hidden KML");
+        view.Type("Hidden CSV");
         var unusable = view.Chip("test-kml");
         var chip = (PaletteChip)unusable.DataContext!;
         Assert.Equal(PresetUse.Unusable, chip.Use);
@@ -2016,9 +2022,13 @@ public class ToolbarPaletteViewTests
     [AvaloniaFact]
     public async Task New_group_and_unplaced_preset_select_visible_tab()
     {
-        using var f = new PresetAvailabilityTests.Fixture();
+        // A picture-to-XLSX route, so a new XLSX preset can run on this PNG donut (addable, under
+        // Document); CSV below has no route and stays unusable. Without it both would be
+        // unusable and the full-donut case could not select the Document tab.
+        using var f = new PresetAvailabilityTests.Fixture(
+            new PresetAvailabilityTests.FakeConverter("test-xlsx-route", ("png", "xlsx")));
         f.Preset("test-jpg").Name = "Sample JPG";
-        f.Preset("test-kml").Name = "Sample KML";
+        f.Preset("test-kml").Name = "Sample CSV";
         var profile = Profile("tabs-new", "png");
         profile.PresetIds.AddRange(["to-webp", "to-tiff", "to-bmp", "to-ico", "to-gif", "to-avif", "to-jpg", "to-pdf",
             "to-docx", "to-txt", "to-md"]);
@@ -2031,7 +2041,7 @@ public class ToolbarPaletteViewTests
         // A group made while searching: the search clears, the tab stays, and the group heads its chips.
         view.ClickTab(PaletteTab.Image);
         view.Type("Sample");
-        Assert.Equal([PaletteTab.All, PaletteTab.Image, PaletteTab.Map], view.TabIds);
+        Assert.Equal([PaletteTab.All, PaletteTab.Image, PaletteTab.Document], view.TabIds);
         Assert.Equal(PaletteTab.Image, view.Selected);
         Assert.Equal(["test-jpg"], view.Chips);
         var group = new Preset { Id = "test-new-group", Kind = PresetKind.Group, SubPresetIds = ["test-jpg"] };
@@ -2068,7 +2078,7 @@ public class ToolbarPaletteViewTests
 
             // One this donut can't run: searched for by its name, so it shows (dimmed).
             saving = vm.NewPresetCommand.ExecuteAsync(null);
-            SaveInEditor(windows, "xlsx");
+            SaveInEditor(windows, "csv");
             await saving.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
             Dispatcher.UIThread.RunJobs();
             RenderTests.Pump();
@@ -2085,7 +2095,7 @@ public class ToolbarPaletteViewTests
             // The same name on an image preset too: the search keeps two kinds, the row shows and the new preset's tab is chosen.
             f.Preset("test-jpg").Name = f.Loc.DisplayName(unusable) + " JPG";
             saving = vm.NewPresetCommand.ExecuteAsync(null);
-            SaveInEditor(windows, "xlsx");
+            SaveInEditor(windows, "csv");
             await saving.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
             Dispatcher.UIThread.RunJobs();
             RenderTests.Pump();

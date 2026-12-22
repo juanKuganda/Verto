@@ -404,6 +404,18 @@ public partial class EnginesPage : UserControl
             vm.RefreshRmbgModelStatus();
     }
 
+    /// <summary>"Delete model" on the AI card: asks first, then removes the 176 MB download.</summary>
+    private async void OnDeleteRmbgModel(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not EnginesPageViewModel vm || TopLevel.GetTopLevel(this) is not Window window)
+            return;
+        var loc = AppHost.Get<ILocalizer>();
+        if (!await ConfirmAsync(window, loc.Format("engines.remove_confirm", loc["engines.rmbg_name"])))
+            return;
+        if (!vm.DeleteRmbgModel())
+            await AppHost.Get<WindowService>().MessageAsync(window, loc["engines.remove_failed"]);
+    }
+
     private async void OnUseOwnCopy(object? sender, RoutedEventArgs e)
     {
         if (sender is not Button { DataContext: EnginePackageState package } || DataContext is not EnginesPageViewModel vm ||

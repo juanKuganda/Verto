@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Filee.Platform.Windows;
 using Filee.Setup.Installation;
 using Filee.Setup.Platform;
 
@@ -70,9 +71,9 @@ public class UninstallerTests
     {
         var (bench, record) = Installed();
         using var _ = bench;
-        // Stand-in for FileeExplorerMenu.dll loaded by Explorer: a real DLL loaded into this process, which Windows
+        // Stand-in for the Explorer menu DLL loaded by Explorer: a real DLL loaded into this process, which Windows
         // won't let anyone delete (but rename).
-        var dll = Path.Combine(bench.InstallFolder, "FileeExplorerMenu.dll");
+        var dll = Path.Combine(bench.InstallFolder, ExplorerMenuPackage.DllFileName);
         File.Copy(Path.Combine(Environment.SystemDirectory, "msimg32.dll"), dll, overwrite: true);
         var handle = NativeLibrary.Load(dll);
         try
@@ -355,7 +356,7 @@ public class UninstallerTests
     {
         var (bench, record) = Installed();
         using var _ = bench;
-        var names = new[] { "Filee.dll", "filee-cli.exe", "FileeExplorerMenu.dll", "FileeExplorerMenu.msix", @"cli\filee.cmd", @"engines\rhwp\rhwp.exe" };
+        var names = new[] { "Filee.dll", "filee-cli.exe", ExplorerMenuPackage.DllFileName, ExplorerMenuPackage.PackageFileName, @"cli\filee.cmd", @"engines\rhwp\rhwp.exe" };
         var locks = names.Select(f => new FileStream(Path.Combine(bench.InstallFolder, f), FileMode.Open, FileAccess.Read, FileShare.None)).ToList();
         try
         {
@@ -405,7 +406,7 @@ public class UninstallerTests
     /// <summary>A file in use that can't leave the folder: trash can't be created (it would be on another volume).</summary>
     private static (string Trash, nint Library) LoadedDllAndNoTrash(SetupBench bench)
     {
-        var dll = Path.Combine(bench.InstallFolder, "FileeExplorerMenu.dll");
+        var dll = Path.Combine(bench.InstallFolder, ExplorerMenuPackage.DllFileName);
         File.Copy(Path.Combine(Environment.SystemDirectory, "msimg32.dll"), dll, overwrite: true);
         return (Path.Combine(bench.Temp.Write("not-a-folder"), "trash"), NativeLibrary.Load(dll));
     }

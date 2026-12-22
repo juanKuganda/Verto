@@ -8,12 +8,12 @@ namespace Filee.Platform.Tests;
 public sealed class PortableIntegrationTests
 {
     [Theory]
-    [InlineData("\"C:\\Portable Filee\\Filee.exe\" --background", true)]
-    [InlineData("\"C:\\Other\\Filee.exe\" --background", false)]
-    [InlineData("\"C:\\Portable Filee\\Filee.exe.old\" --background", false)]
-    [InlineData("\"C:\\Other\\launcher.exe\" \"C:\\Portable Filee\\Filee.exe\"", false)]
-    [InlineData("Filee.exe --background", false)]
-    [InlineData("\"C:\\Portable Filee\\Filee.exe", false)]
+    [InlineData("\"C:\\Portable Verto\\Verto.exe\" --background", true)]
+    [InlineData("\"C:\\Other\\Verto.exe\" --background", false)]
+    [InlineData("\"C:\\Portable Verto\\Verto.exe.old\" --background", false)]
+    [InlineData("\"C:\\Other\\launcher.exe\" \"C:\\Portable Verto\\Verto.exe\"", false)]
+    [InlineData("Verto.exe --background", false)]
+    [InlineData("\"C:\\Portable Verto\\Verto.exe", false)]
     public void Ownership_requires_the_exact_executable_as_the_command_target(string command, bool expected)
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows paths.");

@@ -511,33 +511,23 @@ public class RenderTests
     }
 
     [AvaloniaFact]
-    public void Engines_page_shows_versions_descriptions_and_download_speed()
+    public void Engines_page_shows_versions_and_descriptions()
     {
         TestServices.EnsureInitialized("ko");
-        var downloads = AppHost.Get<EngineDownloadService>();
-        var package = downloads.Packages[0];
-        var before = (package.Status, package.Progress, package.ProgressDetail);
-        package.Status = EnginePackageStatus.Downloading;
-        package.Progress = 42;
-        package.ProgressDetail = "176 MB / 422 MB · 8.4 MB/s · 30초 남음";
-        try
-        {
-            using var vm = new MainWindowViewModel(AppHost.Services, AppHost.Get<Filee.Core.Localization.ILocalizer>(), AppHost.Get<UpdateService>(), AppHost.Get<UserDataStore>());
-            vm.Navigate("engines");
-            var window = new MainWindow { DataContext = vm, Width = 1080, Height = 1400 };
-            window.Show();
-            Pump();
+        // Verto offers no optional engine downloads: rhwp is bundled at build time.
+        Assert.Empty(AppHost.Get<EngineDownloadService>().Packages);
+        using var vm = new MainWindowViewModel(AppHost.Services, AppHost.Get<Filee.Core.Localization.ILocalizer>(), AppHost.Get<UpdateService>(), AppHost.Get<UserDataStore>());
+        vm.Navigate("engines");
+        var window = new MainWindow { DataContext = vm, Width = 1080, Height = 1400 };
+        window.Show();
+        Pump();
 
-            var engines = ((Filee.App.ViewModels.Pages.EnginesPageViewModel)vm.CurrentPage).Engines;
-            Assert.All(engines.Where(e => e.IsAvailable), e => Assert.False(string.IsNullOrWhiteSpace(e.Version)));
-            Assert.All(engines, e => Assert.False(string.IsNullOrWhiteSpace(e.Description)));
-            Save(window, "page-engines-downloading-ko.png");
-            window.Close();
-        }
-        finally
-        {
-            (package.Status, package.Progress, package.ProgressDetail) = before;
-        }
+        var engines = ((Filee.App.ViewModels.Pages.EnginesPageViewModel)vm.CurrentPage).Engines;
+        Assert.NotEmpty(engines);
+        Assert.All(engines.Where(e => e.IsAvailable), e => Assert.False(string.IsNullOrWhiteSpace(e.Version)));
+        Assert.All(engines, e => Assert.False(string.IsNullOrWhiteSpace(e.Description)));
+        Save(window, "page-engines-ko.png");
+        window.Close();
     }
 
     [AvaloniaTheory]
@@ -863,13 +853,10 @@ public class RenderTests
         window.Show();
         Pump();
 
-        // Everything not installed is offered, nothing is ticked: installing needs a choice first.
-        Assert.Contains(vm.Packages, p => !p.IsInstalled && p.CanInstall);
-        Assert.DoesNotContain(vm.Packages, p => p.Selected);
+        // Verto bundles its only external engine (rhwp): nothing is offered for download,
+        // so nothing can be ticked or installed from here.
+        Assert.Empty(vm.Packages);
         Assert.False(vm.InstallCommand.CanExecute(null));
-        vm.Packages.First(p => p.CanInstall && !p.IsInstalled).Selected = true;
-        Assert.True(vm.InstallCommand.CanExecute(null));
-        vm.Packages.First(p => p.Selected).Selected = false;
         // Verto has no upstream update switch on the first-run engine window.
         Assert.Null(window.FindControl<ToggleSwitch>("UpdatesSwitch"));
         Save(window, $"engine-setup-{language}.png");
@@ -880,7 +867,7 @@ public class RenderTests
     [InlineData("en")]
     [InlineData("pt-PT")]
     [InlineData("pt-BR")]
-    public void Engine_setup_on_a_short_screen_scrolls_the_list_and_keeps_its_buttons(string language)
+    public void Engine_setup_on_a_short_screen_keeps_its_buttons(string language)
     {
         TestServices.EnsureInitialized(language);
         var vm = new EngineSetupViewModel(AppHost.Get<EngineDownloadService>(), AppHost.Get<Filee.Core.Localization.ILocalizer>());
@@ -896,14 +883,14 @@ public class RenderTests
         Pump();
         Assert.Equal(fullHeight, window.ClientSize.Height);
 
-        // 1366 × 768 at 150 % less the taskbar (#370): 480 high in window units, shorter than the list.
+        // 1366 × 768 at 150 % less the taskbar (#370): 480 high in window units. With no optional
+        // packages the list is empty and the window is already shorter than that; fitting to the
+        // short screen must still keep it (and its buttons) inside the screen.
         window.FitTo(new Avalonia.PixelRect(0, 0, 1366, 720), 1.5);
         Pump();
-        Assert.True(fullHeight > 480, $"The list is {fullHeight} high, too short to test this.");
         Assert.InRange(window.ClientSize.Height, 200, 480);
         Assert.InRange(window.Position.Y, 0, 720 - window.ClientSize.Height * 1.5);
-        var scroller = window.FindControl<ScrollViewer>("PackageScroller")!;
-        Assert.True(scroller.Extent.Height > scroller.Viewport.Height);
+        Assert.NotNull(window.FindControl<ScrollViewer>("PackageScroller"));
         foreach (var name in new[] { "CloseButton", "InstallButton" })
         {
             var button = window.FindControl<Button>(name)!;
@@ -1544,21 +1531,6 @@ public class RenderTests
         Assert.False(vm.ShowPdfCompression);
     }
 
-    /// <summary>The sidebar update text stays inside its own room: never under the pill (#2186).</summary>
-    private static void AssertUpdateTextClearsPill(Button button, string text, bool pillShown)
-    {
-        var label = button.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == text);
-        var pills = button.GetVisualDescendants().OfType<Border>().Where(b => b.CornerRadius.TopLeft == 999 && b.IsEffectivelyVisible).ToList();
-        Assert.Equal(pillShown ? 1 : 0, pills.Count);
-        if (pills.Count == 0)
-            return;
-        // Both corners, so a right-to-left layout (mirrored) gives the same rectangle
-        static Avalonia.Rect In(Avalonia.Visual v, Avalonia.Visual to) =>
-            new(Avalonia.VisualExtensions.TranslatePoint(v, default, to)!.Value,
-                Avalonia.VisualExtensions.TranslatePoint(v, new Avalonia.Point(v.Bounds.Width, v.Bounds.Height), to)!.Value);
-        Assert.False(In(label, button).Intersects(In(pills[0], button)), $"\"{text}\" runs under the pill");
-    }
-
     [AvaloniaTheory]
     [InlineData("en")]
     [InlineData("de")]
@@ -1566,7 +1538,7 @@ public class RenderTests
     [InlineData("ko")]
     [InlineData("ru")]
     [InlineData("ar")]
-    public void Sidebar_shows_the_version_and_a_new_release(string language)
+    public void Sidebar_shows_the_version_and_no_update_button(string language)
     {
         TestServices.EnsureInitialized(language);
         var updates = AppHost.Get<UpdateService>();
@@ -1574,79 +1546,14 @@ public class RenderTests
         var window = new MainWindow { DataContext = vm, Width = 1080, Height = 820 };
         window.Show();
         Pump();
-        var button = window.FindControl<Button>("UpdateButton")!;
+        // The upstream updater is disabled in this fork: the sidebar shows the running
+        // version only, never a "new release" button for Filee.
+        Assert.Null(window.FindControl<Button>("UpdateButton"));
+        Assert.False(updates.IsUpdateAvailable);
         var version = window.FindControl<TextBlock>("VersionLabel")!;
-        Assert.False(button.IsVisible);
         Assert.Contains(UpdateService.CurrentVersion, version.Text);
-
-        try
-        {
-            updates.Notes = [ReleaseNotes.Parse("9.9.9", """
-                <!-- update
-                level: recommended
-                ko: 엑셀에서 정한 페이지 나누기가 PDF에 반영돼요
-                ko: 한글 문서의 보기 상자와 수식이 PDF에서 제대로 나와요
-                en: Excel page breaks carry over to PDF
-                en: Boxes and equations of 한글 documents come out right in PDFs
-                zh: Excel 中设置的分页符会保留到 PDF 中
-                zh: 韩文 Hangul 文档中的框和公式在 PDF 中正确显示
-                -->
-                """)];
-            updates.LatestVersion = "9.9.9";
-            Pump();
-            Assert.True(button.IsVisible);
-            Assert.Contains("9.9.9", vm.UpdateText);
-            Save(window, $"sidebar-update-{language}.png");
-
-            var loc = AppHost.Get<Filee.Core.Localization.ILocalizer>();
-            var notice = new UpdateNoticeWindow(updates, loc, loc.Format("update.notice_title", "9.9.9"));
-            notice.Show();
-            Pump();
-            Save(notice, $"update-notice-{language}.png");
-            var skip = notice.FindControl<Button>("SkipButton")!;
-            Assert.True(skip.IsVisible); // Later and Skip this version
-
-            // A required update: red pill on the card and in the sidebar; an optional one: plain button, grey pill.
-            updates.Notes = [ReleaseNotes.Parse("9.9.9", """
-                <!-- update
-                level: required
-                ko: 변환 결과가 잘못 나오던 문제를 고쳤어요
-                en: Fixes wrong conversion results
-                zh: 修复了转换结果错误的问题
-                -->
-                """)];
-            Pump();
-            Assert.True(skip.IsVisible); // a required update can be skipped too
-            Save(notice, $"update-notice-required-{language}.png");
-            Save(window, $"sidebar-update-required-{language}.png");
-            AssertUpdateTextClearsPill(button, vm.UpdateText, pillShown: true);
-            updates.Notes = [ReleaseNotes.Parse("9.9.9", "<!-- update\nlevel: optional\nko: 새 기능\nen: A new feature\n-->")];
-            Pump();
-            Save(window, $"sidebar-update-optional-{language}.png");
-            AssertUpdateTextClearsPill(button, vm.UpdateText, pillShown: true);
-
-            // While the installer downloads, the card, the sidebar button and the tray show the progress.
-            updates.Step = UpdateStep.Downloading;
-            updates.DownloadPercent = 42;
-            Pump();
-            Assert.Contains("42", vm.UpdateText);
-            AssertUpdateTextClearsPill(button, vm.UpdateText, pillShown: false); // the progress takes the pill's room (#2186)
-            updates.Notes = [ReleaseNotes.Parse("9.9.9", "<!-- update\nlevel: required\nen: Fixes\n-->")];
-            Pump();
-            AssertUpdateTextClearsPill(button, vm.UpdateText, pillShown: false);
-            Save(window, $"sidebar-update-downloading-required-{language}.png");
-            Save(notice, $"update-notice-downloading-{language}.png");
-            Save(window, $"sidebar-update-downloading-{language}.png");
-            updates.Step = UpdateStep.Idle;
-            notice.Close();
-        }
-        finally
-        {
-            updates.Step = UpdateStep.Idle;
-            updates.LatestVersion = null;
-            updates.Notes = [];
-            window.Close();
-        }
+        Save(window, $"sidebar-version-{language}.png");
+        window.Close();
     }
 
     /// <summary>
@@ -1685,7 +1592,7 @@ public class RenderTests
             }
             else
             {
-                window.KeyTextInput("we");
+                window.KeyTextInput("ti"); // tiff/tif: "we" only matches webp, which is already a chip
                 Pump();
                 Assert.True(editor.IsSuggestionListOpen);
             }
@@ -1876,18 +1783,13 @@ public class RenderTests
     [InlineData("en", true)]
     [InlineData("fr", false)]
     [InlineData("ar", false)]
-    public void Preset_editor_offers_the_g_code_view_for_pictures_svg_and_pdf_while_its_fields_are_on(string language, bool dark)
+    public void Preset_editor_does_not_offer_the_g_code_view(string language, bool dark)
     {
         TestServices.EnsureInitialized(language);
         var theme = AppHost.Get<ThemeService>();
         var loc = AppHost.Get<ILocalizer>();
         var preset = AppHost.Get<UserDataStore>().FindPreset("to-png")!.Clone();
         var vm = new PresetEditorViewModel(preset, loc, new HashSet<string> { "model3d" });
-        Assert.True(vm.ShowGcode); // CAD is still on
-        Assert.Equal(Filee.Core.Presets.GcodeView.Top, vm.GcodeView.Value);
-        Assert.Equal(Enum.GetValues<Filee.Core.Presets.GcodeView>().Select(v => loc[$"presets.gcode_view.{v}"]), vm.GcodeViews.Select(v => v.Label));
-
-        vm.GcodeView = vm.GcodeViews.Single(v => v.Value == Filee.Core.Presets.GcodeView.Thumbnail);
         if (dark)
             theme.Apply(new ThemeSettings { Mode = ThemeMode.Dark }, language);
         try
@@ -1895,11 +1797,10 @@ public class RenderTests
             var window = new PresetEditorWindow { DataContext = vm, Height = 900 };
             window.Show();
             Pump();
-            var card = window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "GcodeCard");
-            Assert.True(card.IsEffectivelyVisible);
-            card.BringIntoView();
-            Pump();
-            Save(window, $"preset-gcode-view-{language}{(dark ? "-dark" : "")}.png");
+            // G-code / CAD is outside Verto's scope: the editor offers no G-code view card,
+            // even for picture targets with the model3d field turned off.
+            Assert.Empty(window.GetVisualDescendants().OfType<Border>().Where(b => b.Name == "GcodeCard"));
+            Save(window, $"preset-no-gcode-view-{language}{(dark ? "-dark" : "")}.png");
             window.Close();
         }
         finally
@@ -1907,28 +1808,6 @@ public class RenderTests
             if (dark)
                 theme.Apply(new ThemeSettings(), language);
         }
-        Assert.True(vm.Apply());
-        Assert.Equal(Filee.Core.Presets.GcodeView.Thumbnail, preset.Gcode.View);
-        Assert.Equal(Filee.Core.Presets.GcodeView.Thumbnail, new PresetEditorViewModel(preset, loc).GcodeView.Value);
-
-        // SVG and PDF take it too; Markdown doesn't show it, and doesn't keep it.
-        foreach (var target in (string[])["svg", "pdf", "jpg"])
-        {
-            vm.Target = vm.Targets.Single(t => t.Value == target);
-            Assert.True(vm.ShowGcode, target);
-        }
-        vm.Target = vm.Targets.Single(t => t.Value == "md");
-        Assert.False(vm.ShowGcode);
-        Assert.True(vm.Apply());
-        Assert.Equal(Filee.Core.Presets.GcodeView.Top, preset.Gcode.View);
-
-        // With both of G-code's fields off, the card is left out, as its files' slots are; the view chosen stays.
-        preset.TargetFormat = "png";
-        preset.Gcode.View = Filee.Core.Presets.GcodeView.Isometric;
-        var off = new PresetEditorViewModel(preset, loc, new HashSet<string> { "model3d", "cad" });
-        Assert.False(off.ShowGcode);
-        Assert.True(off.Apply());
-        Assert.Equal(Filee.Core.Presets.GcodeView.Isometric, preset.Gcode.View);
     }
 
     [AvaloniaFact]
@@ -1969,7 +1848,8 @@ public class RenderTests
             var column = window.GetVisualDescendants().OfType<StackPanel>().Single(s => s.Name == "PaletteColumn");
             var tabs = window.GetVisualDescendants().OfType<ListBox>().Single(l => l.Name == "PaletteTabs");
             Assert.True(tabs.IsEffectivelyVisible);
-            Assert.Equal(Enum.GetValues<PaletteTab>(), tabs.Items.Cast<PaletteTabItem>().Select(t => t.Id));
+            // Map (geospatial) is outside Verto's scope, so its tab is not offered.
+            Assert.Equal([PaletteTab.All, PaletteTab.Image, PaletteTab.Document, PaletteTab.Edit], tabs.Items.Cast<PaletteTabItem>().Select(t => t.Id));
 
             Avalonia.Rect InWindow(Avalonia.Visual v) =>
                 new Avalonia.Rect(v.Bounds.Size).TransformToAABB(Avalonia.VisualExtensions.TransformToVisual(v, window)!.Value);
@@ -1993,7 +1873,6 @@ public class RenderTests
                 Assert.True(Math.Abs(box.Top - previous.Top) < 0.5 ? box.Left >= previous.Right - 0.5 : box.Top >= previous.Bottom - 0.5,
                     $"tab {i} {box} overlaps or precedes {previous}");
             }
-            Assert.True(boxes.Select(b => Math.Round(b.Top)).Distinct().Count() >= 2);
             var suffix = dark ? "dark" : "light";
             Save(window, $"toolbar-tabs-{language}-{suffix}.png");
 
@@ -2041,10 +1920,13 @@ public class RenderTests
                 }
                 Expect(current);
             }
-            Assert.True(downs >= 1);
-            // The last row has nothing below it: Down stays.
-            Press(Key.Down, PhysicalKey.ArrowDown);
-            Expect(items.Count - 1);
+            _ = downs; // with four tabs some languages fit on one row: no Down is needed there
+            if (boxes.Select(b => Math.Round(b.Top)).Distinct().Count() >= 2)
+            {
+                // The last row has nothing below it: Down stays.
+                Press(Key.Down, PhysicalKey.ArrowDown);
+                Expect(items.Count - 1);
+            }
             var last = items[^1];
             last.BringIntoView();
             Pump();
@@ -2059,19 +1941,22 @@ public class RenderTests
             Assert.DoesNotContain("to-png", chips);
             Save(window, $"toolbar-tabs-{language}-{suffix}-last.png");
 
-            // Up goes back to the row above, to the tab nearest above.
-            var above = Nearest(items.Count - 1, below: false);
-            Press(Key.Up, PhysicalKey.ArrowUp);
-            Expect(above);
-            Assert.False(SameRow(above, items.Count - 1));
-
-            // From there Right reaches the tabs a Down skipped, then Left walks back over every tab, across the row ends,
-            // to the first.
-            for (current = above; current < items.Count - 1; current++)
+            if (boxes.Select(b => Math.Round(b.Top)).Distinct().Count() >= 2)
             {
-                Press(Key.Right, PhysicalKey.ArrowRight);
-                Expect(current + 1);
+                // Up goes back to the row above, to the tab nearest above.
+                var above = Nearest(items.Count - 1, below: false);
+                Press(Key.Up, PhysicalKey.ArrowUp);
+                Expect(above);
+                Assert.False(SameRow(above, items.Count - 1));
+
+                // From there Right reaches the tabs a Down skipped.
+                for (current = above; current < items.Count - 1; current++)
+                {
+                    Press(Key.Right, PhysicalKey.ArrowRight);
+                    Expect(current + 1);
+                }
             }
+            // Left walks back over every tab, across the row ends, to the first.
             for (current = items.Count - 1; current > 0; current--)
             {
                 Press(Key.Left, PhysicalKey.ArrowLeft);
@@ -2081,7 +1966,12 @@ public class RenderTests
         });
     }
 
-    /// <summary>A search shows a preset this donut can't run: dimmed, with its reason, under its own tab.</summary>
+    /// <summary>
+    /// A search shows a preset this donut can't run: dimmed, with its reason, under its own tab.
+    /// (The fixture's test-kml targets CSV, a Document preset judged unusable for pictures;
+    /// geospatial presets themselves are outside Verto's scope and have no Map tab, which
+    /// Palette_tabs_fit_narrow_column covers.)
+    /// </summary>
     [AvaloniaTheory]
     [InlineData("en", false)]
     [InlineData("ko", true)]
@@ -2090,7 +1980,7 @@ public class RenderTests
         using var f = new PresetAvailabilityTests.Fixture();
         TestServices.EnsureInitialized(language);
         var theme = AppHost.Get<ThemeService>();
-        f.Preset("test-kml").Name = "Hidden KML sample";
+        f.Preset("test-kml").Name = "Hidden CSV sample";
         f.Preset("test-jpg").Name = "Hidden JPG sample";
         if (dark)
             theme.Apply(new ThemeSettings { Mode = ThemeMode.Dark }, language);
@@ -2109,16 +1999,16 @@ public class RenderTests
             Pump();
             var tabs = page.FindControl<ListBox>("PaletteTabs")!;
             Assert.True(tabs.IsEffectivelyVisible);
-            Assert.Equal([PaletteTab.All, PaletteTab.Image, PaletteTab.Map], tabs.Items.Cast<PaletteTabItem>().Select(t => t.Id));
-            var map = (ListBoxItem)tabs.ContainerFromIndex(2)!;
-            var point = Avalonia.VisualExtensions.TranslatePoint(map, new Avalonia.Point(map.Bounds.Width / 2, map.Bounds.Height / 2), window)!.Value;
+            Assert.Equal([PaletteTab.All, PaletteTab.Image, PaletteTab.Document], tabs.Items.Cast<PaletteTabItem>().Select(t => t.Id));
+            var document = (ListBoxItem)tabs.ContainerFromIndex(2)!;
+            var point = Avalonia.VisualExtensions.TranslatePoint(document, new Avalonia.Point(document.Bounds.Width / 2, document.Bounds.Height / 2), window)!.Value;
             window.MouseDown(point, MouseButton.Left);
             window.MouseUp(point, MouseButton.Left);
             Pump();
             Assert.Same(vm.Tabs[2], tabs.SelectedItem);
             var chip = page.GetVisualDescendants().OfType<Border>().Single(b => b.DataContext is PaletteChip { PresetId: "test-kml" });
             Assert.Contains("dimmed", chip.Classes);
-            Assert.Equal(f.Loc["error.no_route"], ToolTip.GetTip(chip));
+            Assert.Equal(AppHost.Get<ILocalizer>()["error.no_route"], ToolTip.GetTip(chip));
             var suffix = dark ? "dark" : "light";
             Save(window, $"toolbar-search-unusable-{language}-{suffix}.png");
             ToolTip.SetIsOpen(chip, true);

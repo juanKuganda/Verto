@@ -239,6 +239,27 @@ public class StartupDiagnosticsTests
     }
 
     [Fact]
+    public void A_log_folder_that_cannot_be_created_never_stops_startup()
+    {
+        // A file where the logs folder belongs: creating or listing it throws. The provider AppHost
+        // builds must absorb that and drop lines, not take the whole start down with it.
+        var folder = Directory.CreateTempSubdirectory("filee-blocked-log-").FullName;
+        try
+        {
+            var blocked = Path.Combine(folder, "logs");
+            File.WriteAllText(blocked, "");
+            using var provider = new FileLoggerProvider(blocked);
+            var log = provider.CreateLogger("Filee.App.Tests");
+            log.LogInformation("dropped, not fatal");
+            Assert.True(File.Exists(blocked));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
     public void Early_store_load_logs_corrupt_settings_and_keeps_broken_copy()
     {
         var folder = Directory.CreateTempSubdirectory("filee-early-store-").FullName;

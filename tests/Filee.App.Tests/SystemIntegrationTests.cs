@@ -87,6 +87,45 @@ public sealed class SystemIntegrationTests
     }
 
     [Fact]
+    public void The_default_constructor_registers_exactly_when_this_is_a_release_build()
+    {
+        // Regression: the shipped build once carried no FileeRelease mark, so RegistrationEnabled defaulted
+        // to false and the "start with the system" toggle (and the context menu) silently did nothing.
+        // The default must stay bound to the release mark, never to a hard-coded true or false.
+        var service = new SystemIntegrationService(new RecordingPlatform(), new Texts(), NullLogger<SystemIntegrationService>.Instance);
+
+        Assert.Equal(UpdateService.IsReleaseBuild, service.RegistrationEnabled);
+#if DEBUG
+        Assert.False(service.RegistrationEnabled, "a Debug build from source must not register OS integration");
+#else
+        Assert.True(service.RegistrationEnabled, "a Release build must register OS integration by default");
+#endif
+    }
+
+    [Fact]
+    public void The_publish_chain_marks_the_build_as_a_release()
+    {
+        // The chain the regression broke: verto-publish.ps1 publishes Release, and Filee.App.csproj puts the
+        // FileeRelease metadata on Release builds. Either link going missing ships a dead startup toggle.
+        var root = RepoRoot();
+        var publish = File.ReadAllText(Path.Combine(root, "build", "verto-publish.ps1"));
+        Assert.Contains("dotnet publish", publish);
+        Assert.Contains("-c Release", publish);
+
+        var project = File.ReadAllText(Path.Combine(root, "src", "Filee.App", "Filee.App.csproj"));
+        Assert.Contains("<_Parameter1>FileeRelease</_Parameter1>", project);
+        Assert.Contains("'$(Configuration)' == 'Release'", project);
+    }
+
+    private static string RepoRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Filee.slnx")))
+            dir = dir.Parent;
+        return dir!.FullName;
+    }
+
+    [Fact]
     public void Source_builds_do_not_register_os_integration()
     {
         var platform = new RecordingPlatform();
@@ -97,6 +136,9 @@ public sealed class SystemIntegrationTests
         service.Apply(new AppSettings());
         Assert.Equal(0, platform.StartupCalls);
         Assert.Equal(0, platform.MenuCalls);
+        // The switches must not lie: Apply says why nothing was registered.
+        Assert.False(service.CanRegister);
+        Assert.Equal("general.integration_disabled_build", service.Error);
     }
 
     [Fact]
@@ -112,6 +154,8 @@ public sealed class SystemIntegrationTests
         service.Apply(new AppSettings { StartWithSystem = true, ContextMenuEnabled = true });
         Assert.Equal(0, platform.StartupCalls);
         Assert.Equal(0, platform.MenuCalls);
+        Assert.False(service.CanRegister);
+        Assert.Equal("general.integration_separate_data", service.Error);
     }
 
     [Fact]

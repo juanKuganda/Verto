@@ -73,18 +73,15 @@ public static class ProcessRunner
         };
         foreach (var arg in arguments)
             psi.ArgumentList.Add(arg);
-        psi.Environment.Remove("FILEE_AI_API_KEY"); // a leftover AI server key never reaches a started program
-        if (environment is not null)
-            foreach (var (key, value) in environment)
-                psi.Environment[key] = value;
+        ApplyEnvironment(psi, environment);
 
         using var process = new Process { StartInfo = psi };
         using var job = outputReady is not null && OperatingSystem.IsWindows() ? ProcessJob.TryCreate() : null;
-        var stdout = new StringBuilder();
-        var stderr = new StringBuilder();
+        var stdout = new TailBuffer();
+        var stderr = new TailBuffer();
         var watch = stallTimeout is { } limit ? new StallWatch(limit) : null;
-        process.OutputDataReceived += (_, e) => { if (e.Data is not null) { watch?.Touch(); lock (stdout) stdout.AppendLine(e.Data); onOutput?.Invoke(e.Data); } };
-        process.ErrorDataReceived += (_, e) => { if (e.Data is not null) { watch?.Touch(); lock (stderr) stderr.AppendLine(e.Data); onOutput?.Invoke(e.Data); } };
+        process.OutputDataReceived += (_, e) => { if (e.Data is not null) { watch?.Touch(); stdout.AppendLine(e.Data); onOutput?.Invoke(e.Data); } };
+        process.ErrorDataReceived += (_, e) => { if (e.Data is not null) { watch?.Touch(); stderr.AppendLine(e.Data); onOutput?.Invoke(e.Data); } };
 
         if (!process.Start())
             throw new InvalidOperationException($"Could not start {executable}.");
@@ -140,9 +137,7 @@ public static class ProcessRunner
         {
             // Not waiting for the end of the output: a child the job could not end may still hold the inherited pipes.
             process.WaitForExit(3000);
-            lock (stdout)
-                lock (stderr)
-                    return new ProcessResult(0, stdout.ToString(), stderr.ToString());
+            return new ProcessResult(0, stdout.ToString(), stderr.ToString());
         }
 
         // The program exited; the ones it started that still run (and may hold the output) end with the job.
@@ -150,9 +145,7 @@ public static class ProcessRunner
         // Make sure the async output readers have drained.
         await DrainAsync(process, executable, stderr, cancellationToken);
         AppLocalRuntime.ThrowIfMissing(executable, process.ExitCode);
-        lock (stdout)
-            lock (stderr)
-                return new ProcessResult(process.ExitCode, stdout.ToString(), stderr.ToString());
+        return new ProcessResult(process.ExitCode, stdout.ToString(), stderr.ToString());
     }
 
     /// <summary>
@@ -191,12 +184,12 @@ public static class ProcessRunner
         };
         foreach (var arg in arguments)
             psi.ArgumentList.Add(arg);
-        psi.Environment.Remove("FILEE_AI_API_KEY"); // a leftover AI server key never reaches a started program
+        ApplyEnvironment(psi, null);
 
         using var process = new Process { StartInfo = psi };
         using var job = memoryLimit is { } jobLimit && OperatingSystem.IsWindows() ? ProcessJob.TryCreate(jobLimit) : null;
-        var stderr = new StringBuilder();
-        process.ErrorDataReceived += (_, e) => { if (e.Data is not null) lock (stderr) stderr.AppendLine(e.Data); };
+        var stderr = new TailBuffer();
+        process.ErrorDataReceived += (_, e) => { if (e.Data is not null) stderr.AppendLine(e.Data); };
         if (!process.Start())
             throw new InvalidOperationException($"Could not start {executable}.");
         var held = job is not null && job.TryAssign(process);
@@ -246,8 +239,7 @@ public static class ProcessRunner
         memoryWatch?.Dispose();
         AppLocalRuntime.ThrowIfMissing(executable, process.ExitCode);
         var stoppedForMemory = Volatile.Read(ref killedForMemory) || (held && job!.WentOverMemoryLimit());
-        lock (stderr)
-            return new ProcessResult(process.ExitCode, "", stderr.ToString()) { StoppedForMemory = stoppedForMemory };
+        return new ProcessResult(process.ExitCode, "", stderr.ToString()) { StoppedForMemory = stoppedForMemory };
     }
 
     /// <summary>
@@ -289,6 +281,88 @@ public static class ProcessRunner
     internal static string Describe(TimeSpan limit) =>
         limit >= TimeSpan.FromMinutes(1) ? $"{limit.TotalMinutes:0} min" : $"{limit.TotalSeconds:0} s";
 
+    /// <summary>
+    /// The environment a started engine gets: an allowlist of what a converter needs to run (paths, temp and
+    /// profile folders, locale), never the whole inherited environment. API keys, tokens, proxy credentials
+    /// and anything else the user's shell or Verto itself carries stay out; a caller may still add its own
+    /// variables explicitly (<paramref name="environment"/>, e.g. Ghostscript's GS_* blanks), which is the
+    /// only way a variable not on the list reaches the program.
+    /// </summary>
+    internal static readonly string[] EnvironmentAllowlist =
+    [
+        "PATH", "PATHEXT", "COMSPEC", "SystemRoot", "WINDIR", "SystemDrive",
+        "TEMP", "TMP", "TMPDIR", "APPDATA", "LOCALAPPDATA", "USERPROFILE", "HOME",
+        "HOMEDRIVE", "HOMEPATH", "ProgramData", "ProgramFiles", "ProgramFiles(x86)",
+        "CommonProgramFiles", "CommonProgramFiles(x86)", "NUMBER_OF_PROCESSORS",
+        "PROCESSOR_ARCHITECTURE", "OS", "LANG", "LANGUAGE", "TZ",
+        "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "FONTCONFIG_PATH", "FONTCONFIG_FILE",
+    ];
+
+    internal static void ApplyEnvironment(ProcessStartInfo psi, IDictionary<string, string>? environment)
+    {
+        var kept = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in EnvironmentAllowlist)
+            if (psi.Environment.TryGetValue(name, out var value))
+                kept[name] = value;
+        // LC_* carries the locale categories (LC_ALL, LC_CTYPE, ...); none of them is a secret.
+        foreach (var (name, value) in psi.Environment)
+            if (name.StartsWith("LC_", StringComparison.OrdinalIgnoreCase))
+                kept[name] = value;
+        psi.Environment.Clear();
+        foreach (var (name, value) in kept)
+            psi.Environment[name] = value;
+        if (environment is not null)
+            foreach (var (key, value) in environment)
+                psi.Environment[key] = value;
+    }
+
+    /// <summary>
+    /// Captured output with a hard ceiling: only the last <see cref="MaxChars"/> characters are kept, so a
+    /// program printing without end cannot grow Verto's memory without end either. The tail is what error
+    /// reporting reads (the last lines say how it failed); a note marks that the head was dropped.
+    /// Thread-safe: the output and error readers append from their own threads.
+    /// </summary>
+    internal sealed class TailBuffer
+    {
+        /// <summary>About 2 MB of text per stream.</summary>
+        internal const int MaxChars = 2 * 1024 * 1024;
+
+        private readonly StringBuilder _text = new();
+        private readonly Lock _lock = new();
+        private bool _truncated;
+
+        public void AppendLine(string line)
+        {
+            lock (_lock)
+            {
+                // A single line longer than the ceiling keeps only its own tail.
+                if (line.Length > MaxChars)
+                {
+                    _text.Clear();
+                    _text.Append(line.AsSpan(line.Length - MaxChars));
+                    _truncated = true;
+                }
+                else
+                {
+                    _text.AppendLine(line);
+                    if (_text.Length > MaxChars)
+                    {
+                        _text.Remove(0, _text.Length - MaxChars);
+                        _truncated = true;
+                    }
+                }
+            }
+        }
+
+        public override string ToString()
+        {
+            lock (_lock)
+                return _truncated
+                    ? "(output truncated: only the last part is kept)\n" + _text
+                    : _text.ToString();
+        }
+    }
+
     /// <summary>How long the rest of the output may take once the program has exited.</summary>
     private static readonly TimeSpan DrainTimeout = TimeSpan.FromSeconds(30);
 
@@ -311,7 +385,7 @@ public static class ProcessRunner
     /// Waits for the rest of the output after the program exited, for <see cref="DrainTimeout"/> at most, rather than
     /// block the conversion until its time limit: only the rest of the output is lost, with a note in standard error.
     /// </summary>
-    private static async Task DrainAsync(Process process, string executable, StringBuilder stderr, CancellationToken cancellationToken)
+    private static async Task DrainAsync(Process process, string executable, TailBuffer stderr, CancellationToken cancellationToken)
     {
         using var drain = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         drain.CancelAfter(DrainTimeout);
@@ -321,8 +395,7 @@ public static class ProcessRunner
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            lock (stderr)
-                stderr.AppendLine($"(output not complete: a program {Path.GetFileName(executable)} started still holds it)");
+            stderr.AppendLine($"(output not complete: a program {Path.GetFileName(executable)} started still holds it)");
         }
     }
 

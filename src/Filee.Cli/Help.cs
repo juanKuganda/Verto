@@ -47,6 +47,10 @@ internal static class Help
           verto watch {ExampleFolder("Inbox")} --to pdf --move-originals
           verto engines install rhwp
 
+        On Windows the installer does not change PATH: run this by its full path,
+        %LocalAppData%\Programs\Verto\cli\verto.cmd (a shim to verto-cli.exe), or add that
+        cli folder to your own PATH to get a plain 'verto' command.
+
         Presets and engines are the ones in the Verto app. Exit codes: 0 nothing failed (skipped
         files included), 1 some failed or were cancelled, 2 wrong arguments or a missing input, 3 nothing to
         convert.
@@ -91,8 +95,10 @@ internal static class Help
                verto engines download <engine> -o <folder> [--json] [--quiet]
                verto engines remove <engine> [--json] [--quiet]
 
-        Lists the optional engines of Settings → Engines, or installs or removes
-        one with the same download and checks as the app. 'remove' only removes what Verto downloaded; your own copy
+        Lists the engines of Settings → Engines, or installs or removes
+        one with the same download and SHA-256 checks. This command is the only engine
+        download path in Verto, and it only runs when you ask it to; the app itself
+        offers no engine downloads and never downloads one on its own. 'remove' only removes what Verto downloaded; your own copy
         and one found on this computer are left alone.
 
         Without internet: 'download' saves an engine's files in a folder on a computer with internet, and

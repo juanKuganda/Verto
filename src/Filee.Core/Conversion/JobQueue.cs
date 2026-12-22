@@ -3,6 +3,7 @@
 
 using System.Collections.Concurrent;
 using System.Threading.Channels;
+using Filee.Core.Ai;
 using Filee.Core.Formats;
 using Filee.Core.Platform;
 using Filee.Core.Presets;
@@ -670,6 +671,37 @@ public sealed partial class JobQueue : IAsyncDisposable
     }
 
 
+    /// <summary>
+    /// Whether a PDF carries an encryption dictionary ("/Encrypt" in its trailer): such a file is
+    /// opened by the converter before the grayscale gate above may refuse it, so a locked PDF says
+    /// it is password-protected. A false positive (the text inside a content stream) only lets the
+    /// converter refuse a moment later with the same grayscale key; a file that cannot be read is
+    /// let through too, so its real read error is the one reported.
+    /// </summary>
+    private static bool PdfLooksEncrypted(string path)
+    {
+        try
+        {
+            using var stream = File.OpenRead(path);
+            var buffer = new byte[64 * 1024];
+            var carry = 0;
+            int read;
+            while ((read = stream.Read(buffer, carry, buffer.Length - carry)) > 0)
+            {
+                var filled = carry + read;
+                if (buffer.AsSpan(0, filled).IndexOf("/Encrypt"u8) >= 0)
+                    return true;
+                carry = Math.Min(7, filled);
+                buffer.AsSpan(filled - carry, carry).CopyTo(buffer);
+            }
+            return false;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return true;
+        }
+    }
+
     /// <summary>A file (not a folder) with nothing in it. Combining still packs such a file as it is.</summary>
     private static bool IsEmptyFile(string path)
     {
@@ -787,6 +819,18 @@ public sealed partial class JobQueue : IAsyncDisposable
         // Fase 3: "Hapus Background AI" routes only through the RMBG engine; without the downloaded model
         // there is no route and the failure names the download, never the plain backdrop mode.
         var removeBackgroundAi = finalOutput && runWith.Image.RemoveBackgroundAi;
+        // Resize/grayscale with the AI cut-out would be silently ignored by the converter: refuse.
+        if (removeBackgroundAi && runWith.Image.RmbgAiHasIgnoredOptions)
+            return Fail(file, "error.rmbg_options_unsupported", $"{from.Id} → {target}");
+        // Grayscale of a PDF needs Ghostscript, which Verto does not offer: refuse before the job
+        // instead of copying the PDF in colour (the CLI and watch folders land here too). An
+        // encrypted PDF is let through to the converter, which opens it first: a user password
+        // keeps its clear "password-protected" message instead of this one, and an owner-only
+        // lock still ends in the converter's own grayscale refusal.
+        if (finalOutput && runWith.Image.Grayscale && target == "pdf" && from.Id == "pdf"
+            && !_catalog.All.Any(c => c.Id == "ghostscript" && _catalog.StatusOf(c).IsAvailable)
+            && !PdfLooksEncrypted(file.SourcePath))
+            return Fail(file, "error.grayscale_needs_ghostscript", $"{from.Id} → {target}");
         var route = opener is null || metadata
             ? planner.Plan(source.Id, target, ocr: ocr, translate: translate,
                 metadata: metadata, ocrThrough: ocrThrough, removeBackgroundAi: removeBackgroundAi)
@@ -802,9 +846,15 @@ public sealed partial class JobQueue : IAsyncDisposable
             scanWithoutText = route is not null;
         }
         if (route is null)
+        {
+            // No AI route because the model was never downloaded is not a generic "no engine": name
+            // the download (the CLI prints this key's text, watch folders show it as the failure).
+            if (removeBackgroundAi && !RmbgModel.IsDownloaded)
+                return Fail(file, "error.rmbg_model_missing", $"{from.Id} → {target}");
             return Fail(file, "error.no_route", $"{from.Id} → {target}",
                 new RouteRequest(from.Id, target, Ocr: ocr,
                     Translate: translate, Metadata: metadata, RemoveBackgroundAi: removeBackgroundAi));
+        }
 
         // A step that draws text without shaping (rhwp) would break Arabic, Hebrew, Indic or Thai text: such a file
         // takes a route without it, or is refused with the reason rather than written broken. One

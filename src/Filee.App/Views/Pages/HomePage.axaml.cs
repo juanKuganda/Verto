@@ -15,6 +15,7 @@ using Avalonia.Platform.Storage;
 using Avalonia.VisualTree;
 using Filee.App.Services;
 using Filee.App.ViewModels.Pages;
+using Filee.Core.Localization;
 using Filee.Core.Settings;
 using Filee.Core.Web;
 using Microsoft.Extensions.Logging;
@@ -67,6 +68,16 @@ public partial class HomePage : UserControl
     }
 
     private HomePageViewModel? ViewModel => DataContext as HomePageViewModel;
+
+    /// <summary>Clearing the history asks first, the same confirmation as on the General page.</summary>
+    private async void OnClearHistory(object? sender, RoutedEventArgs e)
+    {
+        if (ViewModel is null || TopLevel.GetTopLevel(this) is not Window owner)
+            return;
+        var loc = AppHost.Get<ILocalizer>();
+        if (await AppHost.Get<WindowService>().ConfirmAsync(owner, loc["general.clear_history_confirm"], destructive: true))
+            ViewModel.ClearHistoryCommand.Execute(null);
+    }
 
     private static void OfferDrop(object? sender, DragEventArgs e) =>
         e.DragEffects = DraggedFiles.Offered(e.DataTransfer) ? DragDropEffects.Copy : DragDropEffects.None;

@@ -45,7 +45,7 @@ public sealed class PortableModeUiTests
             Assert.False(vm.CanAddModernMenu);
             Assert.False(vm.CanRemoveModernMenu);
             Assert.False(vm.ShowModernMenu);
-            Assert.Equal(Path.Combine(root, "data"), vm.PortableDataDirectory);
+            Assert.Equal(Path.Combine(root, "VertoData"), vm.PortableDataDirectory);
             var window = new Window { Content = new GeneralPage { DataContext = vm }, Width = 800, Height = 1000 };
             try
             {

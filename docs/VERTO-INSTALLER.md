@@ -3,10 +3,10 @@
 Dokumen ini menjelaskan installer Verto tanpa signing berbayar, menu klik
 kanan tingkat atas Windows 11 dengan identitas paket Verto, dan cara
 instalasi Juanvert lama (nama Verto sebelum rename) dimigrasikan saat
-Verto dipasang. File implementasi rename ini dikirim sebagai `.new`:
-belum aktif, belum ter-commit, belum dibangun, belum terpasang. Juan yang
-memutuskan kapan mengaktifkannya (mengganti nama `.new` jadi nama polos,
-menghapus file Juanvert lama dari repo) dan menjalankan ujinya.
+Verto dipasang. Installer dijalankan dengan PowerShell 7 (`pwsh`);
+pengecualian satu-satunya entri uninstall di Settings, yang memakai
+`pwsh` bila ada dan Windows PowerShell 5.1 bila tidak (jalur `-Remove`
+memang dijaga kompatibel 5.1).
 
 ## Ringkasan keputusan
 
@@ -17,9 +17,11 @@ menghapus file Juanvert lama dari repo) dan menjalankan ujinya.
 | Update Verto | Staging, lalu tukar folder, folder Verto lama jadi `Verto.backup-<timestamp>` | Instalasi yang jalan tidak ditimpa di tempat, rollback tinggal ganti nama |
 | Migrasi Juanvert | Entri lama dibersihkan installer, folder lama jadi `Juanvert.backup-<timestamp>` | Tidak ada menu dobel, jalan pulang tetap ada, tidak ada yang dihapus permanen |
 | Data | `%APPDATA%\Juanvert` dan `%APPDATA%\Verto` tidak disentuh installer, selain file judul menu yang ditulis installer sendiri | Pengaturan pengguna bukan urusan installer; migrasi data milik aplikasi atau salin manual |
-| Menu klasik | Verb HKCU `*\shell\Verto`, label Konversi dengan Verto | Muncul di Show more options Windows 11 |
+| Menu klasik | Verb HKCU `*\shell\Verto` (Konversi dengan Verto) dan `*\shell\VertoClean` (Bersihkan dengan Verto, hanya gambar dan PDF lewat AppliesTo) | Muncul di Show more options Windows 11; `-Remove` melepas keduanya bila menunjuk Verto.exe |
 | Menu tingkat atas Win11 | Paket sparse MSIX unsigned `Verto.ExplorerMenu`, CLSID baru | Jalur resmi Microsoft untuk IExplorerCommand di menu baru; CLSID baru supaya paket lama dan baru tidak berebut |
 | Signing | Tidak ada (gratis) | Konsekuensinya di bagian SmartScreen, dibaca sebelum membagikan bundle |
+| CLI | Path penuh `%LocalAppData%\Programs\Verto\cli\verto.cmd`, PATH tidak diubah installer | Tidak mengutak-atik PATH user; yang mau perintah `verto` saja menambahkan folder `cli` sendiri |
+| Versi uninstall | Versi bundle disuntikkan ke `Install-Verto.ps1` saat bundle dibuat | `DisplayVersion` selalu versi bundle yang dipasang, bukan default skrip sumber |
 
 Installer Verto memakai skrip sendiri (`build/verto-build-installer.ps1`),
 bukan memakai ulang installer Filee asli: GUID uninstall, nama folder, dan identitas
@@ -200,14 +202,15 @@ developers
 
 | File | Fungsi |
 |---|---|
-| `build/verto-release.ps1` | Satu perintah rilis publik: publish, bangun menu Win11, bungkus bundle, lalu zip `Releases/Verto-1.0-win-x64.zip` plus file hash `.sha256` di sampingnya. Tidak memasang, tidak mendaftarkan paket, tidak menandatangani, tidak menimpa/menghapus apa pun |
-| `build/verto-publish.ps1` | Publish paket mandiri ke `Releases/Verto-1.0-win-x64` (`Verto.exe`, `verto-cli.exe`; `-Zip` membuat zip payload-only `Verto-1.0-win-x64-portable.zip`), menolak sisa artefak Juanvert |
+| `build/verto-release.ps1` | Satu perintah rilis publik: fetch font Noto, publish, bangun menu Win11, bungkus bundle, lalu zip `Releases/Verto-1.0-win-x64.zip` plus file hash `.sha256` di sampingnya. Tidak memasang, tidak mendaftarkan paket, tidak menandatangani, tidak menimpa/menghapus apa pun |
+| `build/fetch-fonts.ps1` | Mengambil font Noto terpin SHA-256 ke `src/Filee.App/Assets/Fonts`; font tertanam saat publish dan publish menolak jalan tanpanya |
+| `build/verto-publish.ps1` | Publish paket mandiri ke `Releases/Verto-1.0-win-x64` (`Verto.exe`, `verto-cli.exe`; `-Zip` membuat zip payload-only `Verto-1.0-win-x64-payload.zip`, bukan portable), gerbang keras native engine, membuang `*.pdb`/`*.lib`/XML dokumentasi, menolak sisa artefak Juanvert |
 | `build/verto-integrate.ps1` | Integrasi klasik per-user Verto plus pembersihan entri Juanvert lama, tanpa UAC |
 | `build/verto-explorer-menu-AppxManifest.xml` | Manifest paket sparse `Verto.ExplorerMenu` |
 | `build/tools/make-verto-explorer-package.cs` | Mengepak `.msix` unsigned lewat API packaging Windows, menolak manifest beridentitas Filee atau Juanvert |
 | `build/verto-build-explorer-menu.ps1` | Membangkitkan DLL Verto dari sumber C Filee dengan penggantian identitas terverifikasi, mengompilasi dengan Zig, mengepak MSIX |
 | `build/verto-installer.ps1` | Installer/uninstaller per-user, staging dan backup, integrasi, migrasi Juanvert, registrasi menu Win11 opsional |
-| `build/verto-build-installer.ps1` | Membungkus publish dan menu jadi bundle `Verto-<versi>-win-x64-Setup` plus zip, `PANDUAN-INSTALL.md` untuk pengguna, dan `SHA256SUMS.txt` atas semua file bundle selain dirinya |
+| `build/verto-build-installer.ps1` | Membungkus publish dan menu jadi bundle `Verto-<label>-win-x64-Setup` plus zip, menyuntikkan versi bundle ke installer salinan, `PANDUAN-INSTALL.md` untuk pengguna (bagian menu Win11 mengikuti isi bundle), dan `SHA256SUMS.txt` atas semua file bundle selain dirinya |
 | `docs/VERTO-INSTALLER.md` | Dokumen ini |
 
 DLL menu tidak di-fork sebagai file C baru. Skrip build menyalin
@@ -245,9 +248,11 @@ pwsh -ExecutionPolicy Bypass -File build/verto-release.ps1
 ```
 
 `-DryRun` hanya memeriksa prasyarat (PowerShell 7, dotnet,
-`engines/rhwp`, Zig, tabrakan nama) dan mencetak rencana. Perintah
-kedua menjalankan publish, build menu Windows 11, dan pembungkusan
-bundle secara berurutan, lalu menghasilkan:
+`engines/rhwp`, tabrakan nama) dan mencetak rencana; font Noto dan Zig
+diunduh langkahnya masing-masing saat perintah kedua jalan (Zig hanya
+bila belum ada di `build/.cache` dan menu Win11 tidak dilewati).
+Perintah kedua menjalankan fetch font, publish, build menu Windows 11,
+dan pembungkusan bundle secara berurutan, lalu menghasilkan:
 
 ```text
 Releases/Verto-1.0-win-x64.zip
@@ -263,8 +268,25 @@ Releases/Verto-1.0-win-x64.zip.sha256
 
 Terbitkan file `.sha256` di samping zip supaya pengunduh bisa
 memverifikasi unduhannya. Zip ini berbeda dari
-`Verto-1.0-win-x64-portable.zip` hasil `verto-publish.ps1 -Zip` yang
-isinya payload saja tanpa installer; namanya sengaja dibedakan.
+`Verto-1.0-win-x64-payload.zip` hasil `verto-publish.ps1 -Zip` yang
+isinya payload saja tanpa installer; namanya sengaja dibedakan, dan
+payload itu bukan portable: menjalankan `Verto.exe` darinya mendaftarkan
+startup dan menu klik kanan Verto dan memakai data `%APPDATA%\Verto`.
+
+Bila rilis dibuat dengan `-SkipWin11Menu` (mis. Zig tidak bisa diunduh),
+zip tidak berisi `VertoExplorerMenu.dll`/`.msix`, panduan di dalam zip
+mengatakan itu apa adanya, dan menu tingkat atas Windows 11 tidak boleh
+dijanjikan untuk zip tersebut. Menu klik kanan klasik tetap terpasang.
+
+Installer memeriksa `SHA256SUMS.txt` secara ketat sebelum memasang:
+baris yang tidak dikenal formatnya, file yang disebut tapi hilang, hash
+yang tidak cocok, dan file ekstra di payload yang tidak terdaftar di
+`SHA256SUMS.txt` semuanya menggagalkan pemasangan. Di akhir pemasangan,
+installer mencetak ukuran folder backup (`Verto.backup-<timestamp>` dan
+backup migrasi Juanvert bila ada) beserta perintah menghapusnya, dan
+path penuh CLI-nya. Entri uninstall membawa `DisplayVersion` versi
+bundle, `Publisher` Juan Pablo Putra Kuganda, `InstallDate`, dan
+`URLInfoAbout` ke repo Verto.
 
 Skrip rilis tidak memasang apa pun dan tidak meminta UAC. Di PC
 pengguna, pemasangan per-user berjalan tanpa admin, dan menu tingkat
@@ -283,11 +305,12 @@ Langkah 1 sampai 3 di bawah adalah jalur manual per tahap. Jalur satu
 perintah di atas menjalankan ketiganya sekaligus; uji manual tetap
 berguna untuk memeriksa hasil tiap tahap sebelum rilis pertama.
 
-Prasyarat: identitas Verto di kode aplikasi sudah diterapkan, Zig sudah
-terunduh di `build/.cache` (pernah menjalankan
-`build/verto-build-explorer-menu.ps1`), dan Verto serta Juanvert lama ditutup
-dari tray sebelum langkah pasang. Tidak ada langkah di bawah yang
-menyentuh registrasi Filee atau data `%APPDATA%`.
+Prasyarat: PowerShell 7, identitas Verto di kode aplikasi sudah
+diterapkan, font Noto sudah di-fetch (`build/fetch-fonts.ps1`, publish
+menolak jalan tanpanya), Zig sudah terunduh di `build/.cache` atau bisa
+diunduh skrip menu, dan Verto serta Juanvert lama ditutup dari tray
+sebelum langkah pasang. Tidak ada langkah di bawah yang menyentuh
+registrasi Filee atau data `%APPDATA%`.
 
 1. Publish paket Verto (hanya menulis ke `Releases`):
 
@@ -319,14 +342,14 @@ menyentuh registrasi Filee atau data `%APPDATA%`.
    menyebut sisa Juanvert lama yang terdeteksi di PC ini:
 
    ```powershell
-   pwsh -ExecutionPolicy Bypass -File Releases/Verto-1.0.0-win-x64-Setup/Install-Verto.ps1 -DryRun
+   pwsh -ExecutionPolicy Bypass -File Releases/Verto-1.0-win-x64-Setup/Install-Verto.ps1 -DryRun
    ```
 
 5. Pasang per-user tanpa menu tingkat atas dulu. Tutup Verto dan
    Juanvert dari tray:
 
    ```powershell
-   pwsh -ExecutionPolicy Bypass -File Releases/Verto-1.0.0-win-x64-Setup/Install-Verto.ps1
+   pwsh -ExecutionPolicy Bypass -File Releases/Verto-1.0-win-x64-Setup/Install-Verto.ps1
    ```
 
    Uji: buka Verto dari Start Menu; klik kanan file, Show more options,
@@ -340,7 +363,7 @@ menyentuh registrasi Filee atau data `%APPDATA%`.
    Juanvert lama bila masih terdaftar):
 
    ```powershell
-   pwsh -ExecutionPolicy Bypass -File Releases/Verto-1.0.0-win-x64-Setup/Install-Verto.ps1 -Win11Menu
+   pwsh -ExecutionPolicy Bypass -File Releases/Verto-1.0-win-x64-Setup/Install-Verto.ps1 -Win11Menu
    ```
 
    Langkah ini memasang ulang folder yang sama (backup Verto baru
@@ -367,12 +390,11 @@ menunjuk path yang sama, jadi tidak perlu registrasi ulang.
 
 ## Risiko yang tersisa
 
-- Belum ada yang dibangun atau dipasang dari file rename ini. Sintaks
-  PowerShell dan transformasi DLL baru terverifikasi dari pembacaan kode
-  dan sumber upstream, bukan dari eksekusi. Langkah uji di atas adalah
-  verifikasi pertamanya, dan uji migrasi pertama sebaiknya di PC Juan
-  sendiri dengan folder Juanvert lama yang memang mau dimigrasikan,
-  sesudah `-DryRun` dibaca.
+- Setiap bundle baru tetap harus diuji sebelum dibagikan: `-DryRun`
+  dibaca, pasang per-user, menu klasik dan (bila disertakan) menu
+  tingkat atas dicoba, dan entri uninstall di Settings diperiksa
+  versinya. Bundle yang dibangun dengan `-SkipWin11Menu` tidak boleh
+  dibagikan dengan janji menu tingkat atas.
 - Migrasi data belum diputuskan di sisi aplikasi. Tanpa migrasi data,
   pengguna lama kehilangan pengaturan secara tampilan (file lama utuh
   di `%APPDATA%\Juanvert`, tapi tidak dibaca Verto).
@@ -394,14 +416,3 @@ menunjuk path yang sama, jadi tidak perlu registrasi ulang.
 - Bundle zip unsigned yang dibagikan ke orang lain akan memicu
   SmartScreen dan mungkin diblokir Smart App Control. Untuk Juan
   sendiri di PC sendiri, jalur ini cukup.
-
-## Cuplikan README (bila Juan mengaktifkan file ini)
-
-```markdown
-## Installer dan menu Windows 11
-
-Bundle installer per-user (tanpa admin, tanpa signing), menu klik kanan
-tingkat atas Windows 11, dan migrasi instalasi Juanvert lama dijelaskan
-di `docs/VERTO-INSTALLER.md`, termasuk batas SmartScreen untuk file
-unsigned dan cara mengujinya.
-```

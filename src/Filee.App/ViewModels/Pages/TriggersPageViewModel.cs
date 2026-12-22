@@ -277,6 +277,7 @@ public sealed partial class TriggersPageViewModel : ObservableObject, IDisposabl
             triggers.StatusChanged += OnTriggerStatusChanged;
         foreach (var gesture in store.Settings.Triggers)
             Gestures.Add(new TriggerGestureViewModel(gesture, loc, Save, platform?.SupportsClipboard == true));
+        Gestures.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasGestures));
         ExcludedApps = new ExcludedAppsViewModel(store.Settings.ExcludedProcesses, platform, Save);
         Flip = new FlipOptionsViewModel(store, loc, Save);
     }
@@ -285,6 +286,9 @@ public sealed partial class TriggersPageViewModel : ObservableObject, IDisposabl
     public FlipOptionsViewModel Flip { get; }
 
     public ObservableCollection<TriggerGestureViewModel> Gestures { get; } = [];
+
+    /// <summary>False with no shortcuts at all: the page shows its empty state instead of a blank list.</summary>
+    public bool HasGestures => Gestures.Count > 0;
 
     public bool IsMacOS => _platform is MacOSPlatformServices;
     public bool CanRetryHook => _triggers is not null && (_platform?.SupportsGlobalPointerGestures == true || IsMacOS);

@@ -20,6 +20,18 @@ public sealed class SystemIntegrationService(IPlatformServices platform, ILocali
     internal string? ExecutablePath { get; init; } = Environment.ProcessPath;
 
     /// <summary>
+    /// Whether this copy may change the startup entry and file-manager menus. False for a build that registers
+    /// nothing, a copy with its own data folder (VERTO_DATA_DIR, which portable mode also sets), or when the
+    /// executable path is unknown: the General page disables its switches instead of letting them lie.
+    /// </summary>
+    public bool CanRegister => RegistrationEnabled && !SeparateDataDirectory && ExecutablePath is not null;
+
+    /// <summary>Why <see cref="CanRegister"/> is false, in the user's language; null when it is true.</summary>
+    public string? RegistrationBlockedMessage => CanRegister ? null
+        : SeparateDataDirectory ? loc["general.integration_separate_data"]
+        : loc["general.integration_disabled_build"];
+
+    /// <summary>
     /// A copy started with VERTO_DATA_DIR (<see cref="UserDataStore.DirectoryVariable"/>): its startup entry, context
     /// menu and Explorer menu would replace those of the Filee the user installed, so it registers nothing.
     /// </summary>
@@ -66,10 +78,15 @@ public sealed class SystemIntegrationService(IPlatformServices platform, ILocali
             if (!_skipLogged)
                 log.LogInformation("{Variable} is set: startup entry, context menu and Explorer menu are left alone", UserDataStore.DirectoryVariable);
             _skipLogged = true;
+            Error = RegistrationBlockedMessage;
             return;
         }
         if (!RegistrationEnabled || ExecutablePath is not { } executable)
+        {
+            // Say so instead of silently leaving the switches looking effective.
+            Error = RegistrationBlockedMessage;
             return;
+        }
         var errors = new List<string>();
         var startup = (settings.StartWithSystem, executable);
         if (_startup != startup && ApplyOne(() => platform.SetStartWithSystem(startup.StartWithSystem, executable)))

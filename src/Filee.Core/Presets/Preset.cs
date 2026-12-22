@@ -1005,6 +1005,15 @@ public sealed class ImageOptions
     /// </summary>
     public bool RemoveBackgroundAi { get; set; }
 
+    /// <summary>
+    /// Resize or grayscale asked for together with <see cref="RemoveBackgroundAi"/>: the AI converter
+    /// writes the cut-out at the picture's own size in colour and would silently ignore both, so the
+    /// combination is refused (editor, availability, job) instead of half-applied.
+    /// </summary>
+    [JsonIgnore]
+    public bool RmbgAiHasIgnoredOptions => RemoveBackgroundAi
+        && (Grayscale || Resize != ResizeMode.None || CustomSize is not null || ClampedMinShortEdge is not null);
+
     /// <summary>0-100: how different from the backdrop a pixel may be and still be removed (<see cref="RemoveBackground"/>).</summary>
     public int BackgroundTolerance { get; set; } = 25;
 

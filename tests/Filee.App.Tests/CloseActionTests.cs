@@ -1,4 +1,4 @@
-// Closing the main window: keep Filee in the tray, quit, or ask once with "Don't ask again" (Settings → General).
+// Closing the main window: keep Verto in the tray, quit, or ask once with "Don't ask again" (Settings → General).
 
 using Avalonia.Controls;
 using Avalonia.Headless;
@@ -142,7 +142,7 @@ public class CloseActionTests
             NullLogger<GeneralPageViewModel>.Instance);
         try
         {
-            Assert.Equal(["Ask every time", "Keep Filee running in the tray", "Quit Filee"], page.CloseChoices.Select(c => c.Label));
+            Assert.Equal(["Ask every time", "Keep Verto running in the tray", "Quit Verto"], page.CloseChoices.Select(c => c.Label));
             page.CloseChoice = page.CloseChoices.Single(c => c.Value == CloseAction.Quit);
             Assert.Equal(CloseAction.Quit, store.Settings.CloseAction);
         }

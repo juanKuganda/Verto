@@ -310,7 +310,8 @@ public class XcfTests(EngineFixture fx) : IClassFixture<EngineFixture>
         var path = Path.Combine(fx.NewFolder(), "wide.xcf");
         var ex = Assert.Throws<InvalidOperationException>(() =>
             Magick.XcfWriter.Write(path, 524_289, 1, [new Magick.XcfWriter.Layer("A", 0, 0, 1, 1, new byte[4])]));
-        Assert.Contains("524,288", ex.Message);
+        // The message formats the limit with the PC's culture (524,288 en-US, 524.288 id-ID).
+        Assert.Contains(524_288.ToString("N0"), ex.Message);
     }
 
     [Fact]

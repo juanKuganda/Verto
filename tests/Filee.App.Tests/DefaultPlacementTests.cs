@@ -144,7 +144,9 @@ public class DefaultPlacementTests(ITestOutputHelper output)
         foreach (var input in new[] { "pdf", "docx", "pptx", "hwp", "hwpx" })
             Assert.Equal(Placement.AsNamed, Class("pdf-long-image", input));
         Assert.Equal(Placement.Generic, Class("pdf-long-image", "png"));
-        Assert.Equal(Placement.Generic, Class("pdf-long-image", "pub"));
+        // A picture converts straight to PNG: nothing combines pages, so it runs only generically.
+        // (This was "pub" upstream; without LibreOffice a Publisher file has no route at all in Verto.)
+        Assert.Equal(Placement.Generic, Class("pdf-long-image", "jpg"));
         Assert.Empty(Requested(presets["to-png"]));
         Assert.Equal(Placement.AsNamed, Class("to-png", "png"));
     }
@@ -208,14 +210,15 @@ public class DefaultPlacementTests(ITestOutputHelper output)
         Assert.Equal(loc["error.cannot_turn"], new PresetAvailability(rotationCatalog, loc, []).Check(rotate, [png]));
         Assert.Null(Availability(rotationCatalog, loc).Check(rotate, [png]));
 
-        // A JSON on "JSON" beside a YAML slice: nothing is missing (#2257). With another format among them, it's still no route.
-        var data = new ConverterCatalog([new FakeConverter("data", ("yaml", "json"))]);
-        var (json, csv) = (FormatRegistry.Get("json"), FormatRegistry.Get("csv"));
-        var toJson = new Preset { TargetFormat = "json" };
-        Assert.Equal("Already JSON", Availability(data, loc).Check(toJson, [json]));
-        Assert.Equal("Already JSON", Availability(data, loc).Check(toJson, [json, json]));
-        Assert.Equal(loc["error.no_route"], Availability(data, loc).Check(toJson, [csv]));
-        Assert.Equal(loc["error.no_route"], Availability(data, loc).Check(toJson, [json, csv]));
+        // A Markdown file on "Markdown": nothing is missing (#2257). With another format among them, it's still no route.
+        // (This was JSON upstream; Verto does not know the json format.)
+        var data = new ConverterCatalog([new FakeConverter("data", ("txt", "md"))]);
+        var (md, csv) = (FormatRegistry.Get("md"), FormatRegistry.Get("csv"));
+        var toMd = new Preset { TargetFormat = "md" };
+        Assert.Equal("Already Markdown", Availability(data, loc).Check(toMd, [md]));
+        Assert.Equal("Already Markdown", Availability(data, loc).Check(toMd, [md, md]));
+        Assert.Equal(loc["error.no_route"], Availability(data, loc).Check(toMd, [csv]));
+        Assert.Equal(loc["error.no_route"], Availability(data, loc).Check(toMd, [md, csv]));
         // A preset that keeps the format does something else with the file, so there is an engine missing for that.
         var keepsFormat = new Preset { TargetFormat = BuiltInData.SameAsSource, Image = new() { Resize = ResizeMode.Percent } };
         Assert.Equal(loc["error.no_route"], Availability(data, loc).Check(keepsFormat, [png]));

@@ -34,19 +34,23 @@ public class GeoTiffBandsTests(EngineFixture fx) : IClassFixture<EngineFixture>
     private static void AssertDone(ConversionJob job) =>
         Assert.True(job.State == JobState.Completed, string.Join("; ", job.Files.Select(f => $"{f.ErrorKey} {f.ErrorDetail}")));
 
-    private static Preset SplitPreset(ConflictPolicy conflict = ConflictPolicy.Rename)
+    // Verto scope: the geo-split-bands / geo-stack-bands built-in presets are removed (geospatial is
+    // out of scope), but the Magick converter still splits and stacks bands for a preset that asks.
+    // These helpers build exactly the presets Filee used to ship, so the tests keep exercising the
+    // real conversion instead of the preset catalogue.
+    private static Preset SplitPreset(ConflictPolicy conflict = ConflictPolicy.Rename) => new()
     {
-        var preset = BuiltInData.CreatePresets().Single(p => p.Id == "geo-split-bands").Clone();
-        preset.Output.Conflict = conflict;
-        return preset;
-    }
+        Id = "geo-split-bands", NameKey = "preset.geo_split_bands", TargetFormat = "tiff",
+        Image = { RasterBands = RasterBands.Split },
+        Output = { Location = OutputLocation.Subfolder, SubfolderName = "{name}", Conflict = conflict },
+    };
 
-    private static Preset StackPreset(ConflictPolicy conflict = ConflictPolicy.Rename)
+    private static Preset StackPreset(ConflictPolicy conflict = ConflictPolicy.Rename) => new()
     {
-        var preset = BuiltInData.CreatePresets().Single(p => p.Id == "geo-stack-bands").Clone();
-        preset.Output.Conflict = conflict;
-        return preset;
-    }
+        Id = "geo-stack-bands", NameKey = "preset.geo_stack_bands", TargetFormat = "tiff",
+        Image = { RasterBands = RasterBands.Stack },
+        Output = { FileNamePattern = "{name}_stacked", Conflict = conflict },
+    };
 
     private static byte[] Int16Plane(params short[] values)
     {

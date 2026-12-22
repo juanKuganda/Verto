@@ -15,44 +15,47 @@
     - engines\rhwp disalin dari clone (sudah di-fetch, lengkap dengan DLL VC++ runtime).
     - DLL VC++ runtime juga disalin ke samping Verto.exe (untuk unhwp.dll), seperti
       -RuntimeTo upstream. Tanpa ini rhwp/unhwp gagal di PC tanpa VC++ Redistributable.
-    - *.pdb dibuang, ukuran folder diukur, file wajib diverifikasi.
+    - *.pdb, *.lib (import library native, mis. onnxruntime_providers_azure.lib
+      sekitar 22 MB), dan XML dokumentasi (XML yang berdampingan dengan DLL
+      se-nama) dibuang dari payload, ukuran folder diukur, file diverifikasi.
+    - Gerbang keras native engine: onnxruntime.dll, pdfium.dll, unhwp.dll,
+      Magick.Native*.dll, libSkiaSharp.dll, libHarfBuzzSharp.dll, dan
+      engines\rhwp\rhwp.exe wajib ada. Satu saja hilang, publish GAGAL
+      (bukan warning), supaya zip tidak terbit dengan fitur mati diam-diam.
+    - Font Noto wajib sudah ter-fetch (build/fetch-fonts.ps1) sebelum publish,
+      karena font tertanam di assembly saat build. Tanpa itu publish GAGAL
+      dengan instruksi, bukan diam-diam jatuh ke font sistem.
+      build/verto-release.ps1 menjalankan fetch-fonts sebagai langkahnya.
 
   Yang SENGAJA tidak dilakukan skrip ini:
     - Tidak membuat marker filee.portable (mode portable mematikan menu klik kanan
-      dan startup, dan mengaktifkan self-update ke Filee upstream).
+      dan startup, dan mengaktifkan self-update ke Filee upstream). Artinya
+      payload ini BUKAN portable: menjalankan Verto.exe dari folder payload
+      mendaftarkan startup dan menu klik kanan Verto sendiri (flag
+      FileeRelease selalu hidup) dan memakai data di %APPDATA%\Verto.
     - Tidak membuat uninstall.exe (itu penanda "installed" untuk updater upstream).
     - Tidak menulis registry, shortcut, atau PATH. Itu build\verto-integrate.ps1,
       dijalankan terpisah sesudah persetujuan eksplisit.
     - Tidak membuat installer Filee asli (src/Filee.Setup): installer itu memakai
       GUID uninstall, folder, dan nama Filee asli, bisa menimpa Filee asli Juan.
 
-.PARAMETER RegisterIntegration
-  Tambahkan -p:FileeRelease=true: aplikasi mendaftarkan sendiri startup + menu
-  klik kanan saat jalan. HANYA pakai ini sesudah identitas Verto di kode
-  (folder data %APPDATA%\Verto, nama registry Verto, single-instance
-  Verto) sudah diterapkan dan teruji. Tanpa itu, registrasi akan menimpa
-  entri Filee asli (Run "Filee", verb "Filee", SendTo Filee.lnk).
-  Default MATI: integrasi dilakukan verto-integrate.ps1 dengan nama Verto.
-  Entri Juanvert lama tidak tertimpa flag ini; pembersihannya dilakukan
-  verto-installer.ps1 / verto-integrate.ps1 saat pasang.
-
 .PARAMETER Zip
-  Zip payload saja, namanya Verto-<versi>-win-x64-portable.zip (tanpa
-  installer). Zip rilis publik yang berisi installer per-user +
-  payload + SHA256SUMS.txt + PANDUAN-INSTALL.md dibuat satu perintah
-  oleh build/verto-release.ps1 sebagai Verto-<versi>-win-x64.zip.
-  Nama keduanya sengaja dibedakan supaya tidak tertukar.
+  Zip payload saja, namanya Verto-<versi>-win-x64-payload.zip (tanpa
+  installer, dan BUKAN portable: lihat catatan marker di atas). Zip rilis
+  publik yang berisi installer per-user + payload + SHA256SUMS.txt +
+  PANDUAN-INSTALL.md dibuat satu perintah oleh build/verto-release.ps1
+  sebagai Verto-<versi>-win-x64.zip. Nama keduanya sengaja dibedakan
+  supaya tidak tertukar, dan kata portable tidak dipakai lagi karena
+  payload mendaftarkan integrasi saat dijalankan.
 
 .EXAMPLE
   pwsh build\verto-publish.ps1
   pwsh build\verto-publish.ps1 -Zip
-  pwsh build\verto-publish.ps1 -RegisterIntegration   # hanya sesudah gate identitas lolos
 #>
 [CmdletBinding()]
 param(
     [string]$Version = '1.0.0',
     [string]$OutputRoot,
-    [switch]$RegisterIntegration,
     [switch]$SkipCli,
     [switch]$Zip
 )
@@ -69,17 +72,37 @@ $rhwpSource = Join-Path $root 'engines\rhwp'
 if (-not (Test-Path -LiteralPath (Join-Path $rhwpSource 'rhwp.exe'))) {
     throw "engines\rhwp\rhwp.exe tidak ada di clone. Jalankan dulu: pwsh build\fetch-engines.ps1 -Only rhwp"
 }
+# Font Noto tertanam di assembly saat build (AvaloniaResource), jadi harus
+# ada SEBELUM publish. Daftar ini cermin build/fetch-fonts.ps1; gerbang ini
+# yang membuat klaim font di THIRD-PARTY-NOTICES.md benar untuk bundle.
+$fontDir = Join-Path $root 'src\Filee.App\Assets\Fonts'
+$fontNames = @(
+    'NotoSans-Regular.ttf', 'NotoSans-Medium.ttf', 'NotoSans-Bold.ttf',
+    'NotoSansArabic-Regular.ttf', 'NotoSansArabic-Medium.ttf', 'NotoSansArabic-Bold.ttf',
+    'NotoSansDevanagari-Regular.ttf', 'NotoSansDevanagari-Medium.ttf', 'NotoSansDevanagari-Bold.ttf',
+    'NotoSansBengali-Regular.ttf', 'NotoSansBengali-Medium.ttf', 'NotoSansBengali-Bold.ttf',
+    'NotoSansThai-Regular.ttf', 'NotoSansThai-Medium.ttf', 'NotoSansThai-Bold.ttf',
+    'NotoSansJP-Regular.otf', 'NotoSansJP-Bold.otf',
+    'NotoSansKR-Regular.otf', 'NotoSansKR-Bold.otf',
+    'NotoSansSC-Regular.otf', 'NotoSansSC-Bold.otf'
+)
+$missingFonts = @($fontNames | Where-Object { -not (Test-Path -LiteralPath (Join-Path $fontDir $_)) })
+if ($missingFonts.Count -gt 0) {
+    throw ("Font Noto belum lengkap di $fontDir (hilang: $($missingFonts -join ', ')). " +
+        'Jalankan dulu: pwsh build/fetch-fonts.ps1, lalu ulangi publish. ' +
+        'Publish sengaja gagal di sini supaya bundle tidak diam-diam tanpa font Noto.')
+}
 
 function Invoke-Checked([string]$what, [scriptblock]$command) {
     & $command
     if ($LASTEXITCODE -ne 0) { throw "$what gagal, exit code $LASTEXITCODE" }
 }
 
-$releaseFlag = @()
-if ($RegisterIntegration) {
-    Write-Warning 'FileeRelease=true: aplikasi akan mendaftarkan startup + menu klik kanan sendiri. Pastikan identitas Verto (data/registry/single-instance) sudah diterapkan, kalau tidak entri Filee asli tertimpa.'
-    $releaseFlag = @('-p:FileeRelease=true')
-}
+# Identitas Verto sudah final (data %APPDATA%\Verto, registry Verto,
+# single-instance Verto), jadi flag registrasi selalu hidup. Tanpa ini
+# SystemIntegrationService.RegistrationEnabled false dan toggle startup
+# di pengaturan tidak pernah menulis entri Run.
+$releaseFlag = @('-p:FileeRelease=true')
 
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 
@@ -122,8 +145,15 @@ Copy-Item -LiteralPath $rhwpSource -Destination (Join-Path $out 'engines\rhwp') 
 # VC++ runtime ke samping Verto.exe juga (unhwp.dll mengimpor VCRUNTIME140.dll).
 Copy-Item -Path (Join-Path $rhwpSource '*.dll') -Destination $out -Force
 
-# Simbol debug tidak berguna untuk pemakai (upstream membuang lib*.pdb, ~105 MB).
-Get-ChildItem -LiteralPath $out -Filter '*.pdb' | Remove-Item
+# Simbol debug, import library native, dan XML dokumentasi tidak berguna
+# untuk pemakai. *.lib terbesar onnxruntime_providers_azure.lib (~22 MB).
+# XML hanya dibuang bila berdampingan dengan DLL se-nama (XML dokumentasi
+# hasil GenerateDocumentationFile); XML lain yang mungkin dibutuhkan
+# runtime tidak disentuh.
+Get-ChildItem -LiteralPath $out -Recurse -File -Include '*.pdb', '*.lib' | Remove-Item
+Get-ChildItem -LiteralPath $out -Recurse -File -Filter '*.xml' | Where-Object {
+    Test-Path -LiteralPath ([IO.Path]::ChangeExtension($_.FullName, '.dll'))
+} | Remove-Item
 
 # Verifikasi file wajib.
 $required = @(
@@ -137,10 +167,20 @@ foreach ($name in @('LICENSE', 'THIRD-PARTY-NOTICES.md')) {
 }
 $missing = @($required | Where-Object { -not (Test-Path -LiteralPath (Join-Path $out $_)) })
 if ($missing.Count -gt 0) { throw "File wajib hilang dari paket: $($missing -join ', ')" }
-foreach ($pattern in @('Magick.Native*.dll', 'libSkiaSharp.dll', 'libHarfBuzzSharp.dll', 'unhwp.dll')) {
+# Gerbang keras native engine: tanpa satu saja dari ini, fitur terkait
+# mati di PC pengguna (hapus background AI, PDF ke gambar, HWP, gambar,
+# rendering teks). Gagal di sini lebih baik daripada zip rusak terbit.
+$missingNative = @()
+foreach ($pattern in @('onnxruntime.dll', 'pdfium.dll', 'unhwp.dll',
+        'Magick.Native*.dll', 'libSkiaSharp.dll', 'libHarfBuzzSharp.dll')) {
     $found = @(Get-ChildItem -LiteralPath $out -Filter $pattern)
-    if ($found.Count -eq 0) { Write-Warning "Native library tidak ditemukan: $pattern (cek konversi gambar/PDF)" }
+    if ($found.Count -eq 0) { $missingNative += $pattern }
     else { Write-Host ("native ok  {0}  ({1:N1} MB)" -f $found[0].Name, ($found[0].Length / 1MB)) }
+}
+if ($missingNative.Count -gt 0) {
+    throw ("Native engine hilang dari payload: $($missingNative -join ', '). " +
+        'Publish dibatalkan; periksa paket NuGet native-nya (Microsoft.ML.OnnxRuntime, ' +
+        'PDFtoImage/pdfium, Unhwp, Magick.NET, SkiaSharp) lalu ulangi.')
 }
 foreach ($legacy in @('Juanvert.exe', 'juanvert-cli.exe', 'JuanvertExplorerMenu.dll', 'JuanvertExplorerMenu.msix')) {
     if (Test-Path -LiteralPath (Join-Path $out $legacy)) { throw "$legacy tidak boleh ada di paket Verto (sisa identitas Juanvert lama)." }
@@ -157,10 +197,11 @@ $files | Sort-Object Length -Descending | Select-Object -First 15 |
     ForEach-Object { Write-Host ("  {0,8:N1} MB  {1}" -f ($_.Length / 1MB), $_.FullName.Substring($out.Length + 1)) }
 
 if ($Zip) {
-    # Payload saja, tanpa installer: nama -portable supaya tidak
-    # tertukar zip rilis publik Verto-<versi>-win-x64.zip dari
-    # build/verto-release.ps1.
-    $zipPath = "$out-portable.zip"
+    # Payload saja, tanpa installer: nama -payload (BUKAN -portable,
+    # payload mendaftarkan startup/menu saat Verto.exe dijalankan)
+    # supaya tidak tertukar zip rilis publik Verto-<versi>-win-x64.zip
+    # dari build/verto-release.ps1.
+    $zipPath = "$out-payload.zip"
     if (Test-Path -LiteralPath $zipPath) { throw "Zip sudah ada: $zipPath" }
     Compress-Archive -LiteralPath $out -DestinationPath $zipPath
     Write-Host ("Zip: {0}  ({1:N1} MB)" -f $zipPath, ((Get-Item $zipPath).Length / 1MB))

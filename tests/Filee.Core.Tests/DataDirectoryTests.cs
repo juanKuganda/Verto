@@ -54,4 +54,13 @@ public class DataDirectoryTests
     [Fact]
     public void A_relative_folder_is_made_absolute() =>
         Assert.Equal(Path.Combine(Environment.CurrentDirectory, "filee-test"), UserDataStore.DirectoryFrom("filee-test"));
+
+    [Fact]
+    public void An_illegal_folder_is_ignored_instead_of_crashing_startup()
+    {
+        // A NUL in the variable made Path.GetFullPath throw ArgumentException, which nothing on the
+        // start-up path caught: Verto ended without a window, a log line, or a message. Now the value
+        // counts as unset and the default folder takes over.
+        Assert.Null(UserDataStore.DirectoryFrom("bad\0path"));
+    }
 }

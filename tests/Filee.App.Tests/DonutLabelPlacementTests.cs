@@ -108,8 +108,6 @@ public class DonutLabelPlacementTests
     [InlineData("pt-BR", "preset.trace_line_art")]
     [InlineData("pt-PT", "preset.trace_svg")]
     [InlineData("pt-BR", "preset.trace_svg")]
-    [InlineData("pt-PT", "preset.extract_motion")]
-    [InlineData("pt-BR", "preset.extract_motion")]
     public void Portuguese_image_actions_fit_a_full_donuts_slices_whole(string language, string key)
     {
         TestServices.EnsureInitialized(language);

@@ -52,7 +52,7 @@ public class UpdateServiceTests
     [MemberData(nameof(OfflineFailures))]
     public async Task Update_check_without_internet_is_quiet(string failure)
     {
-        var updates = new UpdateService(NullLogger<UpdateService>.Instance, new FakeNetwork(failure));
+        var updates = new UpdateService(NullLogger<UpdateService>.Instance, new FakeNetwork(failure), updatesEnabled: true);
 
         var found = await updates.CheckAsync(TestContext.Current.CancellationToken);
 
@@ -419,7 +419,7 @@ public class UpdateServiceTests
         // installer is still thrown away, and the log says why instead of blaming the publisher.
         var path = Path.Combine(TempFolder(), "Filee-9.9.9-win-Setup.exe");
         File.WriteAllText(path, "setup");
-        var updates = new UpdateService(NullLogger<UpdateService>.Instance, new FakeNetwork("no network"))
+        var updates = new UpdateService(NullLogger<UpdateService>.Instance, new FakeNetwork("no network"), updatesEnabled: true)
         {
             OwnProgram = "Filee.exe",
             SignerOf = (file, revocation) => file == "Filee.exe" || !revocation ? Publisher : null,
@@ -435,7 +435,7 @@ public class UpdateServiceTests
     public void Installer_is_checked_for_revocation_but_this_copy_is_not()
     {
         var checks = new List<(string Path, bool Revocation)>();
-        var updates = new UpdateService(NullLogger<UpdateService>.Instance, new FakeNetwork("no network"))
+        var updates = new UpdateService(NullLogger<UpdateService>.Instance, new FakeNetwork("no network"), updatesEnabled: true)
         {
             OwnProgram = "Filee.exe",
             SignerOf = (path, revocation) =>
@@ -496,7 +496,7 @@ public class UpdateServiceTests
 
     private static UpdateService Updates(FakeRelease network, long installerSize)
     {
-        var updates = new UpdateService(NullLogger<UpdateService>.Instance, network);
+        var updates = new UpdateService(NullLogger<UpdateService>.Instance, network, updatesEnabled: true);
         updates.UseRelease(new UpdateService.ReleaseFile("Filee-9.9.9-win-Setup.exe", Base + "Filee-9.9.9-win-Setup.exe", installerSize),
             new UpdateService.ReleaseFile("Filee-9.9.9-SHA256SUMS.txt", Base + "Filee-9.9.9-SHA256SUMS.txt", 100));
         return updates;
@@ -546,7 +546,7 @@ public class UpdateServiceTests
     {
         // Installed copy, but the release offers no installer to download: the app shows an alert first and opens
         // the website only after OK (WindowService.ShowUpdateFailedAsync).
-        var updates = new UpdateService(NullLogger<UpdateService>.Instance, new FakeNetwork("no network")) { InstallsItself = true };
+        var updates = new UpdateService(NullLogger<UpdateService>.Instance, new FakeNetwork("no network"), updatesEnabled: true) { InstallsItself = true };
         var reported = 0;
         updates.UpdateFailed += (_, _) => reported++;
 
@@ -560,7 +560,7 @@ public class UpdateServiceTests
     public async Task Update_installs_the_release_that_is_latest_now_not_the_one_found_earlier()
     {
         // An earlier check found 9.9.9; 9.9.10 came out before Update was pressed.
-        var updates = new UpdateService(NullLogger<UpdateService>.Instance, new LatestRelease("v9.9.10")) { TargetPlatform = "win" };
+        var updates = new UpdateService(NullLogger<UpdateService>.Instance, new LatestRelease("v9.9.10"), updatesEnabled: true) { TargetPlatform = "win" };
         updates.UseRelease(new UpdateService.ReleaseFile("Filee-9.9.9-win-Setup.exe", Base + "Filee-9.9.9-win-Setup.exe", 1),
             new UpdateService.ReleaseFile("Filee-9.9.9-SHA256SUMS.txt", Base + "Filee-9.9.9-SHA256SUMS.txt", 1));
         var announced = 0;
@@ -578,7 +578,7 @@ public class UpdateServiceTests
     {
         // Filee runs in the tray for days: the check every few hours finds the same version, and the card's rules
         // (UpdateNoticeRules) decide whether Later's 3 days are over.
-        var updates = new UpdateService(NullLogger<UpdateService>.Instance, new LatestRelease("v99.0.0")) { TargetPlatform = "win" };
+        var updates = new UpdateService(NullLogger<UpdateService>.Instance, new LatestRelease("v99.0.0"), updatesEnabled: true) { TargetPlatform = "win" };
         var announced = new List<string>();
         updates.UpdateFound += (_, version) => announced.Add(version);
 
@@ -610,7 +610,7 @@ public class UpdateServiceTests
     public async Task A_newer_stable_release_is_still_offered()
     {
         var (stable, _) = NextTags();
-        var updates = new UpdateService(NullLogger<UpdateService>.Instance, new LatestRelease(stable)) { TargetPlatform = "win" };
+        var updates = new UpdateService(NullLogger<UpdateService>.Instance, new LatestRelease(stable), updatesEnabled: true) { TargetPlatform = "win" };
 
         Assert.True(await updates.RefreshAsync(announce: false));
 
@@ -623,7 +623,7 @@ public class UpdateServiceTests
     {
         // GitHub leaves these out of /releases/latest; if one comes anyway, it still isn't an update.
         var (stable, _) = NextTags();
-        var updates = new UpdateService(NullLogger<UpdateService>.Instance, new LatestRelease(stable, preRelease: true)) { TargetPlatform = "win" };
+        var updates = new UpdateService(NullLogger<UpdateService>.Instance, new LatestRelease(stable, preRelease: true), updatesEnabled: true) { TargetPlatform = "win" };
         var announced = 0;
         updates.UpdateFound += (_, _) => announced++;
 
@@ -639,7 +639,7 @@ public class UpdateServiceTests
     public async Task A_draft_release_is_never_offered()
     {
         var (stable, _) = NextTags();
-        var updates = new UpdateService(NullLogger<UpdateService>.Instance, new LatestRelease(stable, draft: true)) { TargetPlatform = "win" };
+        var updates = new UpdateService(NullLogger<UpdateService>.Instance, new LatestRelease(stable, draft: true), updatesEnabled: true) { TargetPlatform = "win" };
 
         Assert.True(await updates.RefreshAsync(announce: false));
 
@@ -651,7 +651,7 @@ public class UpdateServiceTests
     {
         // The 3.0.0 Beta published by mistake without the flag: TryParse alone would read v3.0.0-beta.1 as 3.0.0.
         var (_, beta) = NextTags();
-        var updates = new UpdateService(NullLogger<UpdateService>.Instance, new LatestRelease(beta)) { TargetPlatform = "win" };
+        var updates = new UpdateService(NullLogger<UpdateService>.Instance, new LatestRelease(beta), updatesEnabled: true) { TargetPlatform = "win" };
         var announced = 0;
         updates.UpdateFound += (_, _) => announced++;
 
@@ -779,7 +779,7 @@ public class UpdateServiceTests
         var folder = TempFolder();
 
         var updates = new UpdateService(NullLogger<UpdateService>.Instance, new FakeUnixRelease(
-            installerData, hash, sumsArtifact: "Filee-1.2.3-linux-arm64.tar.gz"));
+            installerData, hash, sumsArtifact: "Filee-1.2.3-linux-arm64.tar.gz"), updatesEnabled: true);
         updates.UseRelease(
             new UpdateService.ReleaseFile("Filee-1.2.3-linux-x64.tar.gz", Base + "Filee-1.2.3-linux-x64.tar.gz", installerData.Length),
             new UpdateService.ReleaseFile("Filee-1.2.3-linux-x64-SHA256SUMS.txt", Base + "Filee-1.2.3-linux-x64-SHA256SUMS.txt", 100));
@@ -962,7 +962,7 @@ public class UpdateServiceTests
 
         var mockInstallDir = TempFolder();
 
-        var updates = new UpdateService(NullLogger<UpdateService>.Instance, network)
+        var updates = new UpdateService(NullLogger<UpdateService>.Instance, network, updatesEnabled: true)
         {
             InstallsItself = true,
             TargetPlatform = "linux-x64",
@@ -1019,7 +1019,7 @@ public class UpdateServiceTests
         var hash = Sha256(tarBytes);
         var network = new FakeUnixRelease(tarBytes, hash, "Filee-9.9.9-osx-arm64.tar.gz", "9.9.9", "osx-arm64");
         var bundle = Path.Combine(TempFolder(), "Filee.app");
-        var updates = new UpdateService(NullLogger<UpdateService>.Instance, network)
+        var updates = new UpdateService(NullLogger<UpdateService>.Instance, network, updatesEnabled: true)
         {
             InstallsItself = true,
             TargetPlatform = "osx-arm64",
@@ -1059,7 +1059,7 @@ public class UpdateServiceTests
 
         var mockInstallDir = TempFolder();
 
-        var updates = new UpdateService(NullLogger<UpdateService>.Instance, network)
+        var updates = new UpdateService(NullLogger<UpdateService>.Instance, network, updatesEnabled: true)
         {
             InstallsItself = true,
             TargetPlatform = "linux-x64",
@@ -1100,7 +1100,7 @@ public class UpdateServiceTests
 
         var mockInstallDir = TempFolder();
 
-        var updates = new UpdateService(NullLogger<UpdateService>.Instance, network)
+        var updates = new UpdateService(NullLogger<UpdateService>.Instance, network, updatesEnabled: true)
         {
             InstallsItself = true,
             TargetPlatform = "win-portable",
@@ -1148,7 +1148,7 @@ public class UpdateServiceTests
 
         var mockInstallDir = TempFolder();
 
-        var updates = new UpdateService(NullLogger<UpdateService>.Instance, network)
+        var updates = new UpdateService(NullLogger<UpdateService>.Instance, network, updatesEnabled: true)
         {
             InstallsItself = true,
             TargetPlatform = "win-portable",
@@ -1632,21 +1632,51 @@ public class UpdateServiceTests
     }
 
     [Fact]
-    public void Program_Main_with_invalid_update_swap_args_logs_and_returns_1_without_starting_app()
+    public void Program_Main_refuses_update_swap_while_updates_are_disabled()
     {
-        var logFile = Path.Combine(TempFolder(), "swap-invalid.log");
+        // Verto has no updater (UpdatesEnabled is false), so the portable swap helper must never run,
+        // however well-formed its arguments are: nothing is swapped, logged as a swap, or started.
+        var dir = TempFolder();
+        var target = Path.Combine(dir, "target");
+        var staging = Path.Combine(dir, "staging");
+        Directory.CreateDirectory(target);
+        Directory.CreateDirectory(staging);
+        File.WriteAllText(Path.Combine(target, "Verto.exe"), "old");
+        File.WriteAllText(Path.Combine(staging, "Verto.exe"), "new");
+        var logFile = Path.Combine(dir, "swap.log");
 
-        var exitCode = Program.Main(["--update-swap", "not-a-pid", "target", logFile, "marker", "staging"]);
+        var exitCode = Program.Main(["--update-swap", "42", target, logFile, Path.Combine(dir, "marker"), staging]);
 
         Assert.Equal(1, exitCode);
-        Assert.Contains("invalid --update-swap arguments", File.ReadAllText(logFile));
+        Assert.Equal("old", File.ReadAllText(Path.Combine(target, "Verto.exe")));
+        Assert.Contains("updates are disabled", File.ReadAllText(logFile));
+        Assert.Equal(1, Program.Main(["--update-swap"]));
+    }
 
-        var missingArgsExit = Program.Main(["--update-swap"]);
-        Assert.Equal(1, missingArgsExit);
+    [Fact]
+    public async Task The_internal_constructor_defaults_to_updates_disabled()
+    {
+        // A caller that forgets updatesEnabled must not wake the inherited updater.
+        var updates = new UpdateService(NullLogger<UpdateService>.Instance, new FakeNetwork("no network"));
 
-        var missingDirsExit = Program.Main(["--update-swap", "42", Path.Combine(TempFolder(), "missing-target"), logFile, "marker", Path.Combine(TempFolder(), "missing-staging")]);
-        Assert.Equal(1, missingDirsExit);
-        Assert.Contains("target or staging directory does not exist", File.ReadAllText(logFile));
+        Assert.False(updates.IsUpdateAvailable);
+        Assert.Null(await updates.CheckAsync(TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public void CheckPendingFailure_does_nothing_while_updates_are_disabled()
+    {
+        var dir = TempFolder();
+        var marker = Path.Combine(dir, ".update-failed");
+        File.WriteAllText(marker, Path.Combine(dir, "update.log"));
+        var updates = new UpdateService(NullLogger<UpdateService>.Instance)
+        {
+            FailureMarkerPathOverride = marker,
+        };
+
+        Assert.False(updates.CheckPendingFailure(dir));
+        Assert.Equal(UpdateStep.Idle, updates.Step);
+        Assert.True(File.Exists(marker), "a disabled updater leaves the marker alone");
     }
 
     [Fact]
@@ -1802,7 +1832,7 @@ public class UpdateServiceTests
     public void CheckPendingFailure_returns_false_when_marker_absent()
     {
         var dir = TempFolder();
-        var updates = new UpdateService(NullLogger<UpdateService>.Instance)
+        var updates = new UpdateService(NullLogger<UpdateService>.Instance, new HttpClientHandler(), updatesEnabled: true)
         {
             FailureMarkerPathOverride = Path.Combine(dir, ".update-failed"),
         };
@@ -1823,7 +1853,7 @@ public class UpdateServiceTests
         File.WriteAllText(logPath, "some error log");
         File.WriteAllText(marker, logPath + "\n");
 
-        var updates = new UpdateService(NullLogger<UpdateService>.Instance)
+        var updates = new UpdateService(NullLogger<UpdateService>.Instance, new HttpClientHandler(), updatesEnabled: true)
         {
             FailureMarkerPathOverride = marker,
         };
@@ -1842,7 +1872,7 @@ public class UpdateServiceTests
         var marker = Path.Combine(dir, ".update-failed");
         File.WriteAllText(marker, "not-a-rooted-path\0evil");
 
-        var updates = new UpdateService(NullLogger<UpdateService>.Instance)
+        var updates = new UpdateService(NullLogger<UpdateService>.Instance, new HttpClientHandler(), updatesEnabled: true)
         {
             FailureMarkerPathOverride = marker,
         };
@@ -2213,7 +2243,7 @@ public class UpdateServiceTests
     public void UpdateProgressWindow_tracks_download_percentage_and_status()
     {
         TestServices.EnsureInitialized();
-        var updates = new UpdateService(NullLogger<UpdateService>.Instance, new FakeNetwork("no network"));
+        var updates = new UpdateService(NullLogger<UpdateService>.Instance, new FakeNetwork("no network"), updatesEnabled: true);
         updates.LatestVersion = "2.1.0";
         updates.Step = UpdateStep.Downloading;
         updates.DownloadPercent = 45;

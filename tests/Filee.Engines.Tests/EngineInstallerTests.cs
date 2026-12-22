@@ -368,25 +368,6 @@ public sealed class EngineInstallerTests : IDisposable
     }
 
     [Fact]
-    public async Task A_LibreOffice_extension_update_replaces_read_only_files()
-    {
-        var extensions = Path.Combine(_root, "libreoffice", "share", "extensions");
-        var old = Directory.CreateDirectory(Path.Combine(extensions, "H2Orestart")).FullName;
-        var jar = Path.Combine(old, "old.jar");
-        File.WriteAllText(jar, "old");
-        File.SetAttributes(jar, FileAttributes.ReadOnly);
-        var oxt = Zip(("new.jar", "new"));
-        var extension = Component("h2orestart", "oxt", oxt);
-        var installer = Installer(new FakeServer(new() { [extension.Url] = oxt }), extension);
-
-        await installer.InstallAsync(new EnginePackage("filter", ["h2orestart"], 1, []), null, TestContext.Current.CancellationToken);
-
-        Assert.True(File.Exists(Path.Combine(old, "new.jar")));
-        Assert.False(File.Exists(jar));
-        Assert.Empty(Directory.GetDirectories(_root, "~*"));
-    }
-
-    [Fact]
     public async Task Removing_a_package_with_read_only_files_leaves_nothing_aside()
     {
         var (package, _) = await InstallReadOnly("tool");
@@ -571,25 +552,26 @@ public sealed class EngineInstallerTests : IDisposable
     [InlineData("tar.gz")]
     public async Task An_incomplete_engine_update_preserves_the_working_install_and_its_marker(string kind)
     {
-        var programs = EngineEnvironment.OwnCopyPrograms["ffmpeg"];
+        // rhwp is the one external program Verto installs; FFmpeg, whose two programs this test
+        // used to split, went with the Fase 1 scope cut. An update without the program at all is
+        // the incomplete case now.
+        var program = EngineEnvironment.OwnCopyPrograms["rhwp"][0];
         byte[] Archive(params (string Path, string Text)[] files) => kind == "zip" ? Zip(files) : TarGzip(files);
-        var previousArchive = Archive(($"ffmpeg-1.0/bin/{programs[0]}", "working encoder"),
-            ($"ffmpeg-1.0/bin/{programs[1]}", "working probe"));
-        var previousComponent = Component("ffmpeg", kind, previousArchive);
-        var package = new EnginePackage("ffmpeg", ["ffmpeg"], 1, ["ffmpeg"]);
+        var previousArchive = Archive(($"rhwp-1.0/bin/{program}", "working rhwp"));
+        var previousComponent = Component("rhwp", kind, previousArchive);
+        var package = new EnginePackage("rhwp", ["rhwp"], 1, ["rhwp"]);
         var previousInstaller = Installer(new FakeServer(new() { [previousComponent.Url] = previousArchive }), previousComponent);
         await previousInstaller.InstallAsync(package, null, TestContext.Current.CancellationToken);
 
-        var incompleteArchive = Archive(($"ffmpeg-2.0/bin/{programs[0]}", "new encoder without probe"));
-        var incompleteComponent = Component("ffmpeg", kind, incompleteArchive) with { Version = "2.0" };
+        var incompleteArchive = Archive(("rhwp-2.0/bin/README", "new package without the program"));
+        var incompleteComponent = Component("rhwp", kind, incompleteArchive) with { Version = "2.0" };
         var installer = Installer(new FakeServer(new() { [incompleteComponent.Url] = incompleteArchive }), incompleteComponent);
         var error = await Assert.ThrowsAsync<InvalidDataException>(() =>
             installer.InstallAsync(package, null, TestContext.Current.CancellationToken));
 
-        Assert.Contains("ffmpeg", error.Message);
-        var folder = Path.Combine(_root, "ffmpeg");
-        Assert.Equal("working encoder", File.ReadAllText(Path.Combine(folder, "bin", programs[0])));
-        Assert.Equal("working probe", File.ReadAllText(Path.Combine(folder, "bin", programs[1])));
+        Assert.Contains("rhwp", error.Message);
+        var folder = Path.Combine(_root, "rhwp");
+        Assert.Equal("working rhwp", File.ReadAllText(Path.Combine(folder, "bin", program)));
         Assert.Equal(previousComponent.Sha256, File.ReadAllText(Path.Combine(folder, ".filee-component")));
         Assert.True(previousInstaller.IsUpToDate(package));
         Assert.True(installer.IsInstalled(package));
@@ -599,17 +581,20 @@ public sealed class EngineInstallerTests : IDisposable
     }
 
     [Theory]
-    [InlineData("libreoffice", "LibreOffice.app", "soffice")]
+    [InlineData("rhwp", "rhwp.app", "rhwp")]
     public void A_Mac_application_bundle_requires_its_conversion_program(string id, string app, string program)
     {
-        var folder = Path.Combine(_root, app, "Contents", "MacOS");
+        // The bundle folder is what is handed over; its Contents/MacOS is where the program must be.
+        // LibreOffice.app, which this test used to name, went with the Fase 1 scope cut.
+        var bundle = Path.Combine(_root, app);
+        var folder = Path.Combine(bundle, "Contents", "MacOS");
         Directory.CreateDirectory(folder);
         File.WriteAllText(Path.Combine(folder, "README"), "not an executable");
 
-        Assert.Throws<InvalidDataException>(() => EngineInstaller.RequiredProgramFolder(id, _root, windows: false));
+        Assert.Throws<InvalidDataException>(() => EngineInstaller.RequiredProgramFolder(id, bundle, windows: false));
 
         File.WriteAllText(Path.Combine(folder, program), "binary");
-        Assert.Equal(folder, EngineInstaller.RequiredProgramFolder(id, _root, windows: false));
+        Assert.Equal(folder, EngineInstaller.RequiredProgramFolder(id, bundle, windows: false));
     }
 
     [Fact]
@@ -662,24 +647,6 @@ public sealed class EngineInstallerTests : IDisposable
     }
 
     [Fact]
-    public async Task LibreOffice_extensions_go_into_the_installed_LibreOffice_and_need_it()
-    {
-        var oxt = Zip(("description.xml", "<description/>"), ("H2Orestart.jar", "jar"));
-        var extension = Component("h2orestart", "oxt", oxt);
-        var server = new FakeServer(new() { [extension.Url] = oxt });
-        var installer = Installer(server, extension);
-        var package = new EnginePackage("filter", ["h2orestart"], 1, []);
-
-        await Assert.ThrowsAsync<InvalidOperationException>(() => installer.InstallAsync(package, null, TestContext.Current.CancellationToken));
-
-        Directory.CreateDirectory(Path.Combine(_root, "libreoffice", "share", "extensions"));
-        await installer.InstallAsync(package, null, TestContext.Current.CancellationToken);
-        Assert.True(File.Exists(Path.Combine(_root, "libreoffice", "share", "extensions", "H2Orestart", "H2Orestart.jar")));
-        Assert.True(installer.IsInstalled(package));
-    }
-
-
-    [Fact]
     public void Every_package_component_is_pinned_in_the_manifest()
     {
         foreach (var package in EngineDownloads.Packages.Where(EngineDownloads.CanDownload))
@@ -695,25 +662,6 @@ public sealed class EngineInstallerTests : IDisposable
         }
         // rhwp is bundled with the installer, but its download is pinned in the same list.
         Assert.Contains("rhwp", EngineDownloads.Components.Keys);
-    }
-
-    /// <summary>IProgress that reports synchronously (Progress&lt;T&gt; would post to the thread pool).</summary>
-    [Fact]
-    public async Task Model_components_are_copied_and_marked_installed()
-    {
-        var modelBytes = "ggml-model-bytes"u8.ToArray();
-        var component = Component("speech-model", "model", modelBytes);
-        var server = new FakeServer(new() { [component.Url] = modelBytes });
-        var installer = Installer(server, component);
-        var package = new EnginePackage("speech", ["speech-model"], modelBytes.Length, ["speech"]);
-
-        Assert.False(installer.IsInstalled(package));
-        await installer.InstallAsync(package, null, TestContext.Current.CancellationToken);
-
-        Assert.True(File.Exists(Path.Combine(_root, "speech-model", "speech-model.model")));
-        Assert.True(File.Exists(Path.Combine(_root, "speech-model", ".filee-component")));
-        Assert.True(installer.IsInstalled(package));
-        Assert.True(installer.IsUpToDate(package));
     }
 
     [Fact]
@@ -954,6 +902,7 @@ public sealed class EngineInstallerTests : IDisposable
         Assert.Equal(name, EngineDownloads.FileName(new EngineComponent("tool", "1.0", url, "", 1, "zip")));
     }
 
+    /// <summary>IProgress that reports synchronously (Progress&lt;T&gt; would post to the thread pool).</summary>
     private sealed class SyncProgress(Action<EngineInstallProgress> report) : IProgress<EngineInstallProgress>
     {
         public void Report(EngineInstallProgress value) => report(value);

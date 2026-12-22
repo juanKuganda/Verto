@@ -104,7 +104,7 @@ public class PdfMergePaperEditorTests
         }
         finally { window.Close(); }
 
-        foreach (var target in new[] { "jpg", "mp4", "docx", "zip" })
+        foreach (var target in new[] { "jpg", "docx", "xlsx", "md" })
         {
             window = Open(preset);
             try

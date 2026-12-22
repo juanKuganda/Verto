@@ -204,7 +204,13 @@ public sealed class WindowService(ILocalizer loc, IServiceProvider services, Mem
         dialog.Show();
         dialog.Activate();
         await closed.Task;
-        return dialog.Result && RmbgModel.IsDownloaded;
+        var ready = dialog.Result && RmbgModel.IsDownloaded;
+        // The catalog cached "model missing" when the donut was judged; without this the conversion
+        // right after a successful download still planned over that stale status and failed.
+        // Every download path (donut, Engines page) comes through here, so this is the one place.
+        if (ready)
+            services.GetService<ConverterCatalog>()?.Refresh();
+        return ready;
     }
 
     /// <summary>The pages of a PDF, or null when it can't be read (damaged, locked with a password, gone).</summary>
@@ -819,7 +825,7 @@ public sealed class WindowService(ILocalizer loc, IServiceProvider services, Mem
     internal GalleryExportWindow? GalleryExport => _galleryExport;
 
     /// <summary>
-    /// Opens "Export for the gallery" (#1530) with <paramref name="selected"/> ticked; a second call brings the open one
+    /// Opens "Export preset.json" with <paramref name="selected"/> ticked; a second call brings the open one
     /// to the front.
     /// </summary>
     public void ShowGalleryExport(Preset? selected)
@@ -877,6 +883,9 @@ public sealed class WindowService(ILocalizer loc, IServiceProvider services, Mem
             return;
         }
         var vm = ActivatorUtilities.CreateInstance<EngineSetupViewModel>(services);
+        // Nothing to offer (no downloadable packages in this build): never show an empty choice window.
+        if (vm.Packages.Count == 0)
+            return;
         if (install is not null && !vm.InstallNow(install))
             return;
         _engineSetup = new EngineSetupWindow { DataContext = vm };

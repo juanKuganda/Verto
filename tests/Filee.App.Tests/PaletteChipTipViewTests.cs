@@ -352,23 +352,13 @@ public class PaletteChipTipViewTests
     }
 
     [AvaloniaFact]
-    public void T4b_the_sheet_studio_lists_xlsx_with_libreoffice()
-    {
-        using var f = new Fixture(new FakeConverter("libreoffice", ("xlsx", "pdf")));
-        using var vm = f.PageWithPalette();
-        using var view = new View(vm);
-        Assert.Null(f.Availability.Check(f.Preset("tool-sheet-studio"), [FormatRegistry.Get("xlsx")]));
-        AssertTip(f, view, "tool-sheet-studio");
-    }
-
-    [AvaloniaFact]
     public void T5_shift_shows_the_whole_list_while_held_and_either_shift_keeps_it()
     {
         using var f = new Fixture(TipsConverter());
         AddTipPresets(f);
         using var vm = f.PageWithPalette();
         using var view = new View(vm);
-        var chip = view.Chip("test-tip-mp3");
+        var chip = view.Chip("test-tip-odt");
         var tip = View.Open(chip);
         var summary = Read(tip);
         Assert.NotNull(summary.Footer);
@@ -449,7 +439,7 @@ public class PaletteChipTipViewTests
         AddTipPresets(f);
         using var vm = f.PageWithPalette();
         using var view = new View(vm);
-        var chip = view.Chip("test-tip-mp3");
+        var chip = view.Chip("test-tip-odt");
         var summary = Read(View.Open(chip)).Lines;
         view.Key(Key.LeftShift, down: true);
         var whole = Read(chip.GetValue(ToolTipControl)!).Lines;
@@ -475,7 +465,7 @@ public class PaletteChipTipViewTests
         AddTipPresets(f);
         using var vm = f.PageWithPalette();
         using var view = new View(vm);
-        var chip = view.Chip("test-tip-mp3");
+        var chip = view.Chip("test-tip-odt");
         var summary = Read(View.Open(chip)).Lines;
         view.Key(Key.LeftShift, down: true);
         Assert.NotEqual(summary, Read(chip.GetValue(ToolTipControl)!).Lines);
@@ -647,7 +637,7 @@ public class PaletteChipTipViewTests
         AddTipPresets(f);
         using var vm = f.PageWithPalette();
         using var view = new View(vm);
-        var chip = view.Chip("test-tip-mp3");
+        var chip = view.Chip("test-tip-odt");
         var tip = View.Open(chip);
 
         void AssertReadOnly()

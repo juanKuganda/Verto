@@ -31,7 +31,7 @@ public class OmvTests(EngineFixture fx) : IClassFixture<EngineFixture>
     }
 
     [Fact]
-    public void Omv_is_read_only_and_routes_directly_to_spreadsheets_and_on_to_json()
+    public void Omv_is_read_only_and_routes_directly_to_spreadsheets_but_not_to_json()
     {
         var planner = fx.Catalog.CreatePlanner();
         foreach (var to in new[] { "xlsx", "ods", "csv", "tsv" })
@@ -42,9 +42,9 @@ public class OmvTests(EngineFixture fx) : IClassFixture<EngineFixture>
         }
         Assert.Null(planner.Plan("csv", "omv"));
         Assert.Null(planner.Plan("xlsx", "omv"));
-        var toJson = planner.Plan("omv", "json");
-        Assert.NotNull(toJson);
-        Assert.Equal(["spreadsheet", "data"], toJson.Steps.Select(s => s.Converter.Id));
+        // Verto removed the Data converter, so JSON is out of scope: no route from OMV or CSV.
+        Assert.Null(planner.Plan("omv", "json"));
+        Assert.Null(planner.Plan("csv", "json"));
     }
 
     [Fact]
@@ -361,8 +361,10 @@ public class OmvTests(EngineFixture fx) : IClassFixture<EngineFixture>
     }
 
     [Fact]
-    public async Task Routes_through_csv_to_json()
+    public async Task Json_is_out_of_scope_and_writes_nothing()
     {
+        // The Data converter (CSV → JSON) is removed in Verto: the job fails with no route
+        // and writes nothing, instead of routing through CSV as upstream Filee did.
         var dir = fx.NewFolder();
         var path = Path.Combine(dir, "routed.omv");
         new OmvBuilder(2)
@@ -370,11 +372,8 @@ public class OmvTests(EngineFixture fx) : IClassFixture<EngineFixture>
             .IntColumn("Score", [10, 20])
             .Save(path);
 
-        var jsonPath = Assert.Single(await ConvertAsync(path, "json"));
-        using var doc = JsonDocument.Parse(await File.ReadAllTextAsync(jsonPath, TestContext.Current.CancellationToken));
-        Assert.Equal(2, doc.RootElement.GetArrayLength());
-        Assert.Equal("Alice", doc.RootElement[0].GetProperty("Name").GetString());
-        Assert.Equal(20, doc.RootElement[1].GetProperty("Score").GetInt32());
+        var failure = await FailAsync(path, "json");
+        Assert.Equal("error.no_route", failure.ErrorKey);
     }
 
     [Fact]

@@ -27,26 +27,26 @@ public sealed class OwnCopyTests : IDisposable
     [Fact]
     public void The_users_own_copy_wins_over_filees_download()
     {
-        var ffmpeg = Program(Path.Combine("ffmpeg", "bin", EngineEnvironment.ProgramName("ffmpeg.exe")));
-        var ffprobe = Program(Path.Combine("ffmpeg", "bin", EngineEnvironment.ProgramName("ffprobe.exe")));
+        // Ghostscript is the one external program Verto still takes from the user or the PC; FFmpeg
+        // went with the Fase 1 scope cut.
+        var ghostscript = Program(Path.Combine("ghostscript", "bin", EngineEnvironment.ProgramName("gswin64c.exe")));
 
         EngineEnvironment.OwnCopies = new Dictionary<string, string>
         {
-            ["ffmpeg"] = Path.Combine(_folder, "ffmpeg"), // the folder of an FFmpeg build: its bin\ is found
+            ["ghostscript"] = Path.Combine(_folder, "ghostscript"), // the install folder: its bin\ is found
         };
 
-        Assert.Equal(Path.GetDirectoryName(ffmpeg), EngineEnvironment.OwnCopyFolder("ffmpeg"));
-        Assert.Equal(Path.GetDirectoryName(ffprobe), EngineEnvironment.OwnCopyFolder("ffmpeg"));
+        Assert.Equal(Path.GetDirectoryName(ghostscript), EngineEnvironment.OwnCopyFolder("ghostscript"));
     }
 
     [Fact]
-    public void A_folder_without_every_program_is_not_used()
+    public void A_folder_without_the_program_is_not_used()
     {
-        var ffmpeg = Program(Path.Combine("tools", EngineEnvironment.ProgramName("ffmpeg.exe")));
+        var other = Program(Path.Combine("tools", EngineEnvironment.ProgramName("other.exe")));
 
-        Assert.Null(EngineEnvironment.FolderWithPrograms("ffmpeg", ffmpeg));
-        EngineEnvironment.OwnCopies = new Dictionary<string, string> { ["ffmpeg"] = ffmpeg };
-        Assert.Null(EngineEnvironment.OwnCopyFolder("ffmpeg"));
+        Assert.Null(EngineEnvironment.FolderWithPrograms("ghostscript", other));
+        EngineEnvironment.OwnCopies = new Dictionary<string, string> { ["ghostscript"] = other };
+        Assert.Null(EngineEnvironment.OwnCopyFolder("ghostscript"));
     }
 
 }
@@ -71,13 +71,12 @@ public sealed class SystemCopyTests : IDisposable
     [Fact]
     public void A_tool_on_the_path_is_found_when_filee_has_no_copy()
     {
-        File.WriteAllBytes(Path.Combine(_folder, EngineEnvironment.ProgramName("ffmpeg.exe")), [0x4D, 0x5A]);
-        File.WriteAllBytes(Path.Combine(_folder, EngineEnvironment.ProgramName("ffprobe.exe")), [0x4D, 0x5A]);
+        File.WriteAllBytes(Path.Combine(_folder, EngineEnvironment.ProgramName("gswin64c.exe")), [0x4D, 0x5A]);
         Environment.SetEnvironmentVariable("PATH", _folder + Path.PathSeparator + _path);
         EngineEnvironment.ForgetSystemCopies();
 
-        Assert.Equal(_folder, EngineEnvironment.SystemCopyFolder("ffmpeg"));
-        Assert.Equal(Path.Combine(_folder, EngineEnvironment.ProgramName("ffmpeg.exe")), EngineEnvironment.SystemProgram("ffmpeg", "ffmpeg.exe"));
+        Assert.Equal(_folder, EngineEnvironment.SystemCopyFolder("ghostscript"));
+        Assert.Equal(Path.Combine(_folder, EngineEnvironment.ProgramName("gswin64c.exe")), EngineEnvironment.SystemProgram("ghostscript", "gswin64c.exe"));
     }
 
 
@@ -119,35 +118,36 @@ public sealed class SystemCopyTests : IDisposable
     }
 
     [Fact]
-    public void A_weasyprint_on_the_pc_is_never_reported_since_filee_never_runs_one()
+    public void A_rhwp_on_the_pc_is_never_reported_since_verto_only_runs_its_bundled_copy()
     {
-        // #1403: an old WeasyPrint on the PATH may not know --allowed-protocols, so only Filee's copy or the user's
-        // runs.
-        File.WriteAllBytes(Path.Combine(_folder, EngineEnvironment.ProgramName("weasyprint.exe")), [0x4D, 0x5A]);
+        // rhwp and 7-Zip are never taken from the PC (EngineEnvironment.NeverFromSystem): only the
+        // copy bundled with Verto runs, so a rhwp on the PATH is not reported either. WeasyPrint,
+        // which this test used to cover, went with the Fase 1 scope cut.
+        File.WriteAllBytes(Path.Combine(_folder, EngineEnvironment.ProgramName("rhwp.exe")), [0x4D, 0x5A]);
         Environment.SetEnvironmentVariable("PATH", _folder + Path.PathSeparator + _path);
         EngineEnvironment.ForgetSystemCopies();
         var root = Directory.CreateTempSubdirectory("filee-download-").FullName;
         try
         {
-            Assert.Null(EngineEnvironment.SystemCopyFolder("weasyprint"));
-            Assert.Null(EngineEnvironment.SystemProgram("weasyprint", "weasyprint.exe"));
-            var component = new EngineComponent("weasyprint", "70.0", "https://example.test/weasyprint.zip", new string('a', 64), 1, "zip");
-            var installer = new EngineInstaller(new HttpClient(), root, new Dictionary<string, EngineComponent> { ["weasyprint"] = component });
-            var package = new EnginePackage("weasyprint", ["weasyprint"], 1000, ["weasyprint"]);
+            Assert.Null(EngineEnvironment.SystemCopyFolder("rhwp"));
+            Assert.Null(EngineEnvironment.SystemProgram("rhwp", "rhwp.exe"));
+            var component = new EngineComponent("rhwp", "0.8.7", "https://example.test/rhwp.zip", new string('a', 64), 1, "zip");
+            var installer = new EngineInstaller(new HttpClient(), root, new Dictionary<string, EngineComponent> { ["rhwp"] = component });
+            var package = new EnginePackage("rhwp", ["rhwp"], 1000, ["rhwp"]);
 
-            // Without Filee's download it is missing (Install stays on its card), not "On this computer".
+            // Without Verto's copy it is missing (Install stays on its card), not "On this computer".
             Assert.Equal(EngineCopyStatus.NotInstalled, installer.StatusOf(package).Status);
             Assert.Null(installer.StatusOf(package).Folder);
 
             // With it, no copy is offered in its place ("Use this one instead" would remove the one that works).
-            Directory.CreateDirectory(Path.Combine(root, "weasyprint"));
-            File.WriteAllText(Path.Combine(root, "weasyprint", ".filee-component"), component.Sha256);
+            Directory.CreateDirectory(Path.Combine(root, "rhwp"));
+            File.WriteAllText(Path.Combine(root, "rhwp", ".filee-component"), component.Sha256);
             Assert.Equal(new EngineCopy(EngineCopyStatus.Installed, null, false, false), installer.StatusOf(package));
 
-            // A Pandoc in the same folder is still found: only the engines Filee never takes from the PC are left out.
-            File.WriteAllBytes(Path.Combine(_folder, EngineEnvironment.ProgramName("pandoc.exe")), [0x4D, 0x5A]);
+            // A Ghostscript in the same folder is still found: only the engines Verto never takes from the PC are left out.
+            File.WriteAllBytes(Path.Combine(_folder, EngineEnvironment.ProgramName("gswin64c.exe")), [0x4D, 0x5A]);
             EngineEnvironment.ForgetSystemCopies();
-            Assert.Equal(_folder, EngineEnvironment.SystemCopyFolder("pandoc"));
+            Assert.Equal(_folder, EngineEnvironment.SystemCopyFolder("ghostscript"));
         }
         finally
         {
@@ -158,30 +158,28 @@ public sealed class SystemCopyTests : IDisposable
     [Fact]
     public void A_copy_on_the_pc_hidden_by_filees_download_is_reported_but_not_used()
     {
-        File.WriteAllBytes(Path.Combine(_folder, EngineEnvironment.ProgramName("ffmpeg.exe")), [0x4D, 0x5A]);
-        File.WriteAllBytes(Path.Combine(_folder, EngineEnvironment.ProgramName("ffprobe.exe")), [0x4D, 0x5A]);
+        File.WriteAllBytes(Path.Combine(_folder, EngineEnvironment.ProgramName("gswin64c.exe")), [0x4D, 0x5A]);
         Environment.SetEnvironmentVariable("PATH", _folder + Path.PathSeparator + _path);
         EngineEnvironment.ForgetSystemCopies();
         var root = Directory.CreateTempSubdirectory("filee-download-").FullName;
         try
         {
-            var component = new EngineComponent("ffmpeg", "8.0", "https://example.test/ffmpeg.zip", new string('a', 64), 1, "zip");
-            var installer = new EngineInstaller(new HttpClient(), root, new Dictionary<string, EngineComponent> { ["ffmpeg"] = component });
-            var package = new EnginePackage("ffmpeg", ["ffmpeg"], 1000, ["ffmpeg"]);
+            var component = new EngineComponent("ghostscript", "10.4", "https://example.test/ghostscript.zip", new string('a', 64), 1, "zip");
+            var installer = new EngineInstaller(new HttpClient(), root, new Dictionary<string, EngineComponent> { ["ghostscript"] = component });
+            var package = new EnginePackage("ghostscript", ["ghostscript"], 1000, ["ghostscript"]);
 
             // Without Filee's download the copy on the PC is the one used.
             Assert.Equal(new EngineCopy(EngineCopyStatus.OwnCopy, _folder, true, false), installer.StatusOf(package));
 
             // With it, the download comes first and the copy on the PC is only reported.
-            Directory.CreateDirectory(Path.Combine(root, "ffmpeg"));
-            File.WriteAllText(Path.Combine(root, "ffmpeg", ".filee-component"), component.Sha256);
+            Directory.CreateDirectory(Path.Combine(root, "ghostscript"));
+            File.WriteAllText(Path.Combine(root, "ghostscript", ".filee-component"), component.Sha256);
             Assert.Equal(new EngineCopy(EngineCopyStatus.Installed, null, false, false, _folder), installer.StatusOf(package));
 
             // The user's own copy comes first of all: nothing else is reported.
             var own = Directory.CreateTempSubdirectory("filee-own-").FullName;
-            File.WriteAllBytes(Path.Combine(own, EngineEnvironment.ProgramName("ffmpeg.exe")), [0x4D, 0x5A]);
-            File.WriteAllBytes(Path.Combine(own, EngineEnvironment.ProgramName("ffprobe.exe")), [0x4D, 0x5A]);
-            EngineEnvironment.OwnCopies = new Dictionary<string, string> { ["ffmpeg"] = own };
+            File.WriteAllBytes(Path.Combine(own, EngineEnvironment.ProgramName("gswin64c.exe")), [0x4D, 0x5A]);
+            EngineEnvironment.OwnCopies = new Dictionary<string, string> { ["ghostscript"] = own };
             try
             {
                 Assert.Equal(new EngineCopy(EngineCopyStatus.OwnCopy, own, false, false), installer.StatusOf(package));
@@ -204,18 +202,17 @@ public sealed class SystemCopyTests : IDisposable
         var root = Directory.CreateTempSubdirectory("filee-download-").FullName;
         try
         {
-            var component = new EngineComponent("ffmpeg", "8.0", "https://example.test/ffmpeg.zip", new string('a', 64), 1, "zip");
-            var installer = new EngineInstaller(new HttpClient(), root, new Dictionary<string, EngineComponent> { ["ffmpeg"] = component });
-            var package = new EnginePackage("ffmpeg", ["ffmpeg"], 1000, ["ffmpeg"]);
-            var download = Directory.CreateDirectory(Path.Combine(root, "ffmpeg")).FullName;
+            var component = new EngineComponent("ghostscript", "10.4", "https://example.test/ghostscript.zip", new string('a', 64), 1, "zip");
+            var installer = new EngineInstaller(new HttpClient(), root, new Dictionary<string, EngineComponent> { ["ghostscript"] = component });
+            var package = new EnginePackage("ghostscript", ["ghostscript"], 1000, ["ghostscript"]);
+            var download = Directory.CreateDirectory(Path.Combine(root, "ghostscript")).FullName;
             File.WriteAllText(Path.Combine(download, ".filee-component"), component.Sha256);
             var bin = Directory.CreateDirectory(Path.Combine(download, "bin")).FullName;
-            var programs = new[] { "ffmpeg.exe", "ffprobe.exe" }.Select(EngineEnvironment.ProgramName).ToList();
+            var programs = new[] { "gswin64c.exe" }.Select(EngineEnvironment.ProgramName).ToList();
             File.WriteAllBytes(Path.Combine(bin, programs[0]), [0x4D, 0x5A, 1]);
-            File.WriteAllBytes(Path.Combine(bin, programs[1]), [0x4D, 0x5A, 2]);
 
             // A link to the download, a link to its bin folder (also written with separators at the end, as PATH
-            // entries may be), and links to its programs in a folder of their own (a user putting Filee's FFmpeg on the
+            // entries may be), and links to its programs in a folder of their own (a user putting Filee's Ghostscript on the
             // PATH).
             var toDownload = Path.Combine(_folder, "to-download");
             var toBin = Path.Combine(_folder, "to-bin");
@@ -242,7 +239,7 @@ public sealed class SystemCopyTests : IDisposable
             {
                 Environment.SetEnvironmentVariable("PATH", entry + Path.PathSeparator + _path);
                 EngineEnvironment.ForgetSystemCopies();
-                Assert.NotNull(EngineEnvironment.SystemCopyFolder("ffmpeg"));
+                Assert.NotNull(EngineEnvironment.SystemCopyFolder("ghostscript"));
                 // Removing "Filee's download" to use this copy would remove the copy itself.
                 Assert.Equal(new EngineCopy(EngineCopyStatus.Installed, null, false, false), installer.StatusOf(package));
             }
@@ -272,59 +269,57 @@ public sealed class SystemCopyTests : IDisposable
     public void A_copy_runs_when_it_answers_and_a_start_that_failed_is_tried_again()
     {
         Assert.SkipWhen(OperatingSystem.IsWindows(), "The stand-in programs are shell scripts.");
-        var program = Path.Combine(_folder, "ffmpeg");
-        File.WriteAllText(program, "#!/bin/sh\necho 'ffmpeg version 7.1.1'\n");
+        var program = Path.Combine(_folder, "gs");
+        File.WriteAllText(program, "#!/bin/sh\necho '10.04.0'\n");
         File.SetUnixFileMode(program, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        Assert.True(CopyVersions.Runs("ffmpeg", _folder));
-        Assert.Equal(new Version(7, 1), CopyVersions.Installed("ffmpeg", _folder));
+        Assert.True(CopyVersions.Runs("ghostscript", _folder));
+        Assert.Equal(new Version(10, 4), CopyVersions.Installed("ghostscript", _folder));
 
         // It stopped working (a library it needs was removed): the same file, but it fails.
         var time = File.GetLastWriteTimeUtc(program);
         File.WriteAllText(program, "#!/bin/sh\nexit 134\n");
         File.SetLastWriteTimeUtc(program, time);
-        Assert.False(CopyVersions.Runs("ffmpeg", _folder));
+        Assert.False(CopyVersions.Runs("ghostscript", _folder));
 
         // Not startable at first (no execute permission), then fixed with the same file time: the version is read then.
-        var pandoc = Path.Combine(_folder, "pandoc");
-        File.WriteAllText(pandoc, "#!/bin/sh\necho 'pandoc 3.6.4'\n");
-        File.SetUnixFileMode(pandoc, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-        Assert.Null(CopyVersions.Installed("pandoc", _folder));
-        Assert.False(CopyVersions.Runs("pandoc", _folder));
-        File.SetUnixFileMode(pandoc, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        Assert.Equal(new Version(3, 6), CopyVersions.Installed("pandoc", _folder));
-
-        // Failing at first (a library missing), then repaired with the same file: the version is read then too.
-        var gs = Path.Combine(_folder, "gs");
-        File.WriteAllText(gs, "#!/bin/sh\nexit 1\n");
-        File.SetUnixFileMode(gs, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        var written = File.GetLastWriteTimeUtc(gs);
-        Assert.Null(CopyVersions.Installed("ghostscript", _folder));
-        File.WriteAllText(gs, "#!/bin/sh\necho 10.04.0\n");
-        File.SetLastWriteTimeUtc(gs, written);
-        Assert.Equal(new Version(10, 4), CopyVersions.Installed("ghostscript", _folder));
+        var folder = Directory.CreateTempSubdirectory("filee-path-fixed-").FullName;
+        try
+        {
+            var fixedProgram = Path.Combine(folder, "gs");
+            File.WriteAllText(fixedProgram, "#!/bin/sh\necho '10.04.0'\n");
+            File.SetUnixFileMode(fixedProgram, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            Assert.Null(CopyVersions.Installed("ghostscript", folder));
+            Assert.False(CopyVersions.Runs("ghostscript", folder));
+            File.SetUnixFileMode(fixedProgram, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            Assert.Equal(new Version(10, 4), CopyVersions.Installed("ghostscript", folder));
+        }
+        finally
+        {
+            Directory.Delete(folder, true);
+        }
     }
 
     [Fact]
-    public void Forgetting_one_package_searches_again_for_it_only()
+    public void Forgetting_a_package_searches_again_for_it()
     {
-        File.WriteAllBytes(Path.Combine(_folder, EngineEnvironment.ProgramName("ffmpeg.exe")), [0x4D, 0x5A]);
-        File.WriteAllBytes(Path.Combine(_folder, EngineEnvironment.ProgramName("ffprobe.exe")), [0x4D, 0x5A]);
-        File.WriteAllBytes(Path.Combine(_folder, EngineEnvironment.ProgramName("pandoc.exe")), [0x4D, 0x5A]);
+        // Ghostscript is the only package Verto searches the PC for (rhwp and 7-Zip are never taken
+        // from it), so there is no second package whose cached answer could stay behind; what is
+        // covered here is the cache itself and forgetting it per package.
+        File.WriteAllBytes(Path.Combine(_folder, EngineEnvironment.ProgramName("gswin64c.exe")), [0x4D, 0x5A]);
         Environment.SetEnvironmentVariable("PATH", _folder + Path.PathSeparator + _path);
         EngineEnvironment.ForgetSystemCopies();
-        Assert.Equal(_folder, EngineEnvironment.SystemCopyFolder("ffmpeg"));
-        Assert.Equal(_folder, EngineEnvironment.SystemCopyFolder("pandoc"));
+        Assert.Equal(_folder, EngineEnvironment.SystemCopyFolder("ghostscript"));
 
-        // Both move; only Pandoc's download was removed, so only Pandoc is searched again.
+        // It moves: the cached folder is still reported until this package is forgotten.
         var moved = Directory.CreateTempSubdirectory("filee-path-moved-").FullName;
         try
         {
-            foreach (var program in new[] { "ffmpeg.exe", "ffprobe.exe", "pandoc.exe" })
-                File.Move(Path.Combine(_folder, EngineEnvironment.ProgramName(program)), Path.Combine(moved, EngineEnvironment.ProgramName(program)));
+            File.Move(Path.Combine(_folder, EngineEnvironment.ProgramName("gswin64c.exe")),
+                Path.Combine(moved, EngineEnvironment.ProgramName("gswin64c.exe")));
             Environment.SetEnvironmentVariable("PATH", moved + Path.PathSeparator + _path);
-            EngineEnvironment.ForgetSystemCopy("pandoc");
-            Assert.Equal(moved, EngineEnvironment.SystemCopyFolder("pandoc"));
-            Assert.Equal(_folder, EngineEnvironment.SystemCopyFolder("ffmpeg"));
+            Assert.Equal(_folder, EngineEnvironment.SystemCopyFolder("ghostscript"));
+            EngineEnvironment.ForgetSystemCopy("ghostscript");
+            Assert.Equal(moved, EngineEnvironment.SystemCopyFolder("ghostscript"));
         }
         finally
         {
@@ -333,7 +328,12 @@ public sealed class SystemCopyTests : IDisposable
     }
 
     [Fact]
-    public void Expected_versions_come_from_engines_json() =>
-        Assert.NotNull(CopyVersions.Expected("ghostscript"));
+    public void Expected_versions_come_from_engines_json()
+    {
+        // engines.json pins rhwp (and vcruntime) only since the Fase 1 scope cut; Ghostscript has
+        // no pinned download, so no expected version is reported for it.
+        Assert.NotNull(CopyVersions.Expected("rhwp"));
+        Assert.Null(CopyVersions.Expected("ghostscript"));
+    }
 
 }

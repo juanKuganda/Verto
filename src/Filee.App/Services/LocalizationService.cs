@@ -160,6 +160,9 @@ public sealed class LocalizationService : ILocalizer
         // "uk" and "uk-UA", but not codes that only start with "uk".
         if (ui.Equals("uk", StringComparison.OrdinalIgnoreCase) || ui.StartsWith("uk-", StringComparison.OrdinalIgnoreCase))
             return "uk";
+        // Bengali: the shipped translation is bn-BD, so "bn" and every bn region read it.
+        if (ui.Equals("bn", StringComparison.OrdinalIgnoreCase) || ui.StartsWith("bn-", StringComparison.OrdinalIgnoreCase))
+            return "bn-BD";
         return "en";
     }
 
